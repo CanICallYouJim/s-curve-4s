@@ -16,7 +16,9 @@ import (
 func cacheRunningExecutables(root string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, "/bin/ps", "-axww", "-o", "comm=").Output()
+	cmd := exec.CommandContext(ctx, "/bin/ps", "-axww", "-o", "comm=")
+	cmd.Env = append(os.Environ(), "LC_ALL=en_US.UTF-8")
+	output, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}

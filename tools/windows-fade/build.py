@@ -32,7 +32,7 @@ with ZipFile(archive) as source, ZipFile(root / 'payload.zip', 'w', compression=
     readme_name = next(name for name in source.namelist() if name.endswith('/README.txt'))
     (output.parent / 'FFmpeg-README.txt').write_bytes(source.read(readme_name))
 env = dict(os.environ, GOOS='windows', GOARCH='amd64', CGO_ENABLED='0', GOPROXY='off')
-link_flags = '-s -w -X main.appVersion=' + args.version + (' -X main.applicationMode=check' if args.check else '')
+link_flags = '-s -w -H=windowsgui -X main.appVersion=' + args.version + (' -X main.applicationMode=check' if args.check else '')
 subprocess.run(['go', 'build', '-trimpath', '-ldflags=' + link_flags, '-o', str(output), '.'], cwd=root, env=env, check=True)
 shutil.copyfile(root / ('HEALTHCHECK.md' if args.check else 'README.md'), output.parent / 'Инструкция.txt')
 (output.parent / (output.name + '.sha256')).write_text(hashlib.sha256(output.read_bytes()).hexdigest() + '  ' + output.name + '\n')

@@ -30,12 +30,14 @@ func updateTestHome(t *testing.T) string {
 	t.Setenv("HOME", home)
 	t.Setenv("APPDATA", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
-	previousClient, previousPlatform, previousVersion := updateHTTPClient, updatePlatform, appVersion
+	previousClient, previousPlatform, previousVersion, previousDelays := updateHTTPClient, updatePlatform, appVersion, updateRetryDelays
 	t.Cleanup(func() {
 		updateHTTPClient = previousClient
 		updatePlatform = previousPlatform
 		appVersion = previousVersion
+		updateRetryDelays = previousDelays
 	})
+	updateRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond}
 	appVersion = "1.2.0"
 	root, err := updateCacheRoot()
 	if err != nil {
@@ -98,6 +100,7 @@ func TestUpdateVersionsAndOffline(t *testing.T) {
 
 func TestUpdatePollingFindsNewReleaseAfterStartup(t *testing.T) {
 	updateTestHome(t)
+	updateRetryDelays = nil
 	var requests int
 	updateHTTPClient = &http.Client{Transport: updateRoundTrip(func(r *http.Request) (*http.Response, error) {
 		requests++
@@ -375,5 +378,38 @@ func TestUpdateNeverForwardsToItself(t *testing.T) {
 	}
 	if runningFromUpdate(app, filepath.Join(root, "other.app", "Contents", "MacOS", "fade-engine"), "darwin") {
 		t.Fatal("different app suppressed")
+	}
+}
+
+func TestUpdateManifestRetriesFiveTimesWithBackoff(t *testing.T) {
+	updateTestHome(t)
+	updateRetryDelays = []time.Duration{2 * time.Millisecond, 4 * time.Millisecond, 8 * time.Millisecond, 16 * time.Millisecond}
+	var attempts []time.Time
+	updateHTTPClient = &http.Client{Transport: updateRoundTrip(func(*http.Request) (*http.Response, error) {
+		attempts = append(attempts, time.Now())
+		if len(attempts) < 5 {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("busy"))}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"version":"1.3.0","notes":"ok"}`))}, nil
+	})}
+	status := checkAppUpdate(context.Background())
+	if status.Error != "" || !status.Available || status.Latest != "1.3.0" {
+		t.Fatalf("expected 5th attempt success, got %+v", status)
+	}
+	if len(attempts) != 5 {
+		t.Fatalf("got %d attempts, want 5", len(attempts))
+	}
+	if attempts[4].Sub(attempts[0]) < 20*time.Millisecond {
+		t.Fatalf("retries did not wait for backoff: total=%v", attempts[4].Sub(attempts[0]))
+	}
+
+	attempts = nil
+	updateHTTPClient = &http.Client{Transport: updateRoundTrip(func(*http.Request) (*http.Response, error) {
+		attempts = append(attempts, time.Now())
+		return nil, errors.New("offline")
+	})}
+	status = checkAppUpdate(context.Background())
+	if status.Available || status.Error == "" || len(attempts) != 5 {
+		t.Fatalf("expected 5 failed attempts, got len=%d status=%+v", len(attempts), status)
 	}
 }

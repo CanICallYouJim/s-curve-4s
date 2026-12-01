@@ -45,11 +45,19 @@ func acquireGUIInstance() (bool, error) {
 }
 
 func reportDialogError(err error) {
-	message := "Не удалось открыть окно программы.\n\n" + err.Error()
+	reportAppError("Не удалось открыть окно программы.", "startup.log", err)
+}
+
+func reportUpdateError(action string, err error) {
+	reportAppError("Не удалось "+action+" обновление. Текущая версия сохранена.", "update.log", err)
+}
+
+func reportAppError(explanation, logName string, err error) {
+	message := explanation + "\n\n" + err.Error()
 	if folder, e := os.UserCacheDir(); e == nil {
 		folder = filepath.Join(folder, "LenaDJ", "SCurve")
 		if os.MkdirAll(folder, 0700) == nil {
-			log := filepath.Join(folder, "startup.log")
+			log := filepath.Join(folder, logName)
 			if os.WriteFile(log, []byte(message), 0600) == nil {
 				message += "\n\nПодробности: " + log
 			}

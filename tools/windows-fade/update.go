@@ -98,9 +98,17 @@ func newerVersion(candidate, current string) (bool, error) {
 	return false, nil
 }
 
-func fetchUpdateManifest(ctx context.Context) (updateManifest, error) {
+var manifestRequestTimeout = 12 * time.Second
+var updateRetryDelays = []time.Duration{
+	2 * time.Second,
+	5 * time.Second,
+	10 * time.Second,
+	20 * time.Second,
+}
+
+func fetchUpdateManifestOnce(ctx context.Context) (updateManifest, error) {
 	var manifest updateManifest
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, manifestRequestTimeout)
 	defer cancel()
 	endpoint := "https://github.com/" + releaseRepository + "/releases/latest/download/update.json"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -130,6 +138,31 @@ func fetchUpdateManifest(ctx context.Context) (updateManifest, error) {
 		return manifest, err
 	}
 	return manifest, nil
+}
+
+func fetchUpdateManifest(ctx context.Context) (updateManifest, error) {
+	var manifest updateManifest
+	var err error
+	for attempt := 0; attempt <= len(updateRetryDelays); attempt++ {
+		if ctx.Err() != nil {
+			return manifest, ctx.Err()
+		}
+		manifest, err = fetchUpdateManifestOnce(ctx)
+		if err == nil || ctx.Err() != nil || attempt == len(updateRetryDelays) {
+			return manifest, err
+		}
+		delay := updateRetryDelays[attempt]
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return manifest, ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return manifest, err
 }
 
 func checkAppUpdate(ctx context.Context) UpdateStatus {

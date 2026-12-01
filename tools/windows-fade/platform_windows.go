@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,6 +20,10 @@ import (
 
 func configureConsole() {
 	kernel := syscall.NewLazyDLL("kernel32.dll")
+	window, _, _ := kernel.NewProc("GetConsoleWindow").Call()
+	if window == 0 {
+		return
+	}
 	kernel.NewProc("SetConsoleOutputCP").Call(65001)
 	kernel.NewProc("SetConsoleCP").Call(65001)
 	title, _ := syscall.UTF16PtrFromString(appWindowTitle() + " · обработка")
@@ -38,7 +43,7 @@ var brandSprite []byte
 //go:embed BrandControl.cs
 var brandControl []byte
 
-//go:embed FolderDropZone.cs windows-folder.png windows-folder-LICENSE.txt
+//go:embed FolderDropZone.cs windows-folder.png windows-folder-LICENSE.txt LauncherRunner.cs
 var folderAssets embed.FS
 
 func showConsole(show bool) {
@@ -65,11 +70,11 @@ func chooseFolder(history []string) (string, error) {
 		fmt.Println("Загружаем обновление…")
 		target, err := installAppUpdate(context.Background())
 		if err != nil {
-			reportDialogError(err)
+			reportUpdateError("установить", err)
 			return "", err
 		}
 		if err = startUpdatedGUI(target); err != nil {
-			reportDialogError(err)
+			reportUpdateError("запустить", err)
 			return "", err
 		}
 		return "", errCancelled
@@ -92,6 +97,49 @@ func chooseCheckFolder(history []string) (string, bool, error) {
 	return result.Folder, result.Recursive, nil
 }
 
+func runWindowsGUI(initialFolder string, initialRecursive *bool) error {
+	var historyPath string
+	if applicationMode == "check" {
+		config, err := os.UserConfigDir()
+		if err != nil {
+			return err
+		}
+		historyPath = filepath.Join(config, "LenaDJ", "MusicCheck", "folders.json")
+	} else {
+		var err error
+		historyPath, err = historyFile()
+		if err != nil {
+			return err
+		}
+	}
+	history := loadHistory(historyPath)
+	selection, err := chooseFolderDialogWithInitial(history, applicationMode == "check", initialFolder, initialRecursive)
+	if err != nil || selection == "" {
+		return err
+	}
+	var payload struct {
+		Action    string `json:"action"`
+		Target    string `json:"target"`
+		Folder    string `json:"folder"`
+		Recursive *bool  `json:"recursive"`
+	}
+	if json.Unmarshal([]byte(selection), &payload) == nil && payload.Action == "launch_update" {
+		if err = validateUpdateTarget(payload.Target); err != nil {
+			reportUpdateError("запустить", err)
+			return err
+		}
+		selfExe, _ := os.Executable()
+		handoffArgs := buildGUIHandoffArgs(selfExe, os.Getpid(), payload.Folder, payload.Recursive)
+		releaseGUIInstance()
+		if err = startUpdatedAppArgs(payload.Target, handoffArgs); err != nil {
+			reportUpdateError("запустить", err)
+			return err
+		}
+		return nil
+	}
+	return nil
+}
+
 // The GUI host needs no console, but MUST NOT inherit SW_HIDE: that also
 // hides its first WinForms window. HideWindow remains for audio tools only.
 func folderDialogCommand(ctx context.Context, binary string, args ...string) *exec.Cmd {
@@ -100,10 +148,24 @@ func folderDialogCommand(ctx context.Context, binary string, args ...string) *ex
 	return cmd
 }
 
-func chooseFolderDialog(history []string, check bool) (selection string, err error) {
-	fmt.Println("Открываем окно выбора папки…")
+func writeCSWithBOM(path string, content []byte) error {
+	bom := []byte{0xEF, 0xBB, 0xBF}
+	if len(content) >= 3 && content[0] == 0xEF && content[1] == 0xBB && content[2] == 0xBF {
+		bom = nil
+	}
+	out := make([]byte, len(bom)+len(content))
+	copy(out, bom)
+	copy(out[len(bom):], content)
+	return os.WriteFile(path, out, 0600)
+}
+
+func chooseFolderDialog(history []string, check bool) (string, error) {
+	return chooseFolderDialogWithInitial(history, check, "", nil)
+}
+
+func chooseFolderDialogWithInitial(history []string, check bool, initialFolder string, initialRecursive *bool) (selection string, err error) {
+	check = check || applicationMode == "check"
 	defer func() {
-		showConsole(true)
 		if err != nil {
 			reportDialogError(err)
 		}
@@ -120,6 +182,10 @@ func chooseFolderDialog(history []string, check bool) (selection string, err err
 	result := filepath.Join(temp, "selected.txt")
 	ready := filepath.Join(temp, "ready")
 	updatePath := filepath.Join(temp, "update")
+	historyTextPath := filepath.Join(temp, "history.txt")
+	if err = os.WriteFile(historyTextPath, []byte(strings.Join(history, "\n")), 0600); err != nil {
+		return "", err
+	}
 	if !check {
 		ctx, cancel := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
@@ -142,15 +208,21 @@ func chooseFolderDialog(history []string, check bool) (selection string, err err
 	if err = os.WriteFile(brandImagePath, brandSprite, 0600); err != nil {
 		return "", err
 	}
-	if err = os.WriteFile(brandCodePath, brandControl, 0600); err != nil {
+	if err = writeCSWithBOM(brandCodePath, brandControl); err != nil {
 		return "", err
 	}
-	for _, name := range []string{"FolderDropZone.cs", "windows-folder.png", "windows-folder-LICENSE.txt"} {
+	for _, name := range []string{"FolderDropZone.cs", "LauncherRunner.cs", "windows-folder.png", "windows-folder-LICENSE.txt"} {
 		asset, readErr := folderAssets.ReadFile(name)
 		if readErr != nil {
 			return "", readErr
 		}
-		if err = os.WriteFile(filepath.Join(temp, name), asset, 0600); err != nil {
+		targetPath := filepath.Join(temp, name)
+		if strings.HasSuffix(name, ".cs") {
+			err = writeCSWithBOM(targetPath, asset)
+		} else {
+			err = os.WriteFile(targetPath, asset, 0600)
+		}
+		if err != nil {
 			return "", err
 		}
 	}
@@ -162,11 +234,34 @@ func chooseFolderDialog(history []string, check bool) (selection string, err err
 	script := base64.StdEncoding.EncodeToString(raw)
 	powershell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 	cmd := folderDialogCommand(context.Background(), powershell, "-NoProfile", "-STA", "-EncodedCommand", script)
-	data, _ := json.Marshal(history)
-	cmd.Env = append(os.Environ(), "LENA_FADE_EXE="+executable, "LENA_FADE_HISTORY="+string(data), "LENA_FADE_SELECTION="+result, "LENA_FADE_READY="+ready, "LENA_FADE_UPDATE_STATUS="+updatePath, "LENA_FADE_VERSION="+appVersion, "LENA_FADE_BRAND_IMAGE="+brandImagePath, "LENA_FADE_BRAND_CODE="+brandCodePath, "LENA_FADE_FOLDER_ASSETS="+temp)
-	if check {
-		cmd.Env = append(cmd.Env, "LENA_MUSIC_CHECK=1")
+	env := append(os.Environ(),
+		"LENA_FADE_EXE="+executable,
+		"LENA_FADE_HISTORY_FILE="+historyTextPath,
+		"LENA_FADE_SELECTION="+result,
+		"LENA_FADE_READY="+ready,
+		"LENA_FADE_UPDATE_STATUS="+updatePath,
+		"LENA_FADE_VERSION="+appVersion,
+		"LENA_FADE_BRAND_IMAGE="+brandImagePath,
+		"LENA_FADE_BRAND_CODE="+brandCodePath,
+		"LENA_FADE_FOLDER_ASSETS="+temp,
+	)
+	if cacheDir, cacheErr := os.UserCacheDir(); cacheErr == nil {
+		env = append(env, "LENA_CHECK_LOG="+filepath.Join(cacheDir, "LenaDJ", "MusicCheck", "last-check.log"))
 	}
+	if initialFolder != "" {
+		env = append(env, "LENA_INITIAL_FOLDER="+initialFolder)
+	}
+	if initialRecursive != nil {
+		if *initialRecursive {
+			env = append(env, "LENA_INITIAL_RECURSIVE=1")
+		} else {
+			env = append(env, "LENA_INITIAL_RECURSIVE=0")
+		}
+	}
+	if check {
+		env = append(env, "LENA_MUSIC_CHECK=1")
+	}
+	cmd.Env = env
 	var housekeeping sync.WaitGroup
 	defer housekeeping.Wait()
 	if output, err := waitForDialog(cmd, ready, 45*time.Second, func() {

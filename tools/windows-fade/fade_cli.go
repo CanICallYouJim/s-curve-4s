@@ -36,6 +36,7 @@ func runFade(args []string) (err error) {
 	folder := flags.String("folder", "", "Папка с треками (без подпапок)")
 	toolsFolder := flags.String("tools", "", "Папка с FFmpeg и ffprobe")
 	resultPath := flags.String("result", "", "JSON с итогами для интерфейса")
+	stopFile := flags.String("stop-file", "", "Файл сигнала остановки")
 	if err = flags.Parse(args); err != nil {
 		return err
 	}
@@ -105,6 +106,8 @@ func runFade(args []string) (err error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	ctx, stopWatch := watchStopFile(ctx, *stopFile)
+	defer stopWatch()
 	result.Output, result.Done, result.Failed, err = processFolder(ctx, *folder, t, os.Stdout)
 	if err == nil && result.Failed > 0 {
 		err = fmt.Errorf("не обработано файлов: %d; подробности в отчёте", result.Failed)

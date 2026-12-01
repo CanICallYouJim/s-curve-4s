@@ -35,11 +35,15 @@ func runCheckArgs(args []string) (err error) {
 	recursive := flags.Bool("recursive", true, "Проверять также подпапки")
 	toolsFolder := flags.String("tools", "", "Папка со встроенными FFmpeg и ffprobe")
 	resultPath := flags.String("result", "", "JSON с итогами для окна приложения")
+	stopFile := flags.String("stop-file", "", "Файл сигнала остановки")
+	remember := flags.Bool("remember", false, "Сохранять папку в историю")
 	if err = flags.Parse(args); err != nil {
 		return err
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	ctx, stopWatch := watchStopFile(ctx, *stopFile)
+	defer stopWatch()
 	result := checkSummary{}
 	if *resultPath != "" {
 		defer func() {
@@ -79,7 +83,7 @@ func runCheckArgs(args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	if interactive {
+	if interactive || *remember {
 		if err = saveHistory(historyPath, rememberFolder(history, *folder)); err != nil {
 			fmt.Fprintln(os.Stderr, "История папок не сохранена:", err)
 		}

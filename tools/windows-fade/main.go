@@ -506,16 +506,22 @@ func main() {
 			}
 			return
 		}
-		if len(os.Args) == 1 {
-			if target, err := cachedUpdateTarget(); err == nil && target != "" {
-				if err = startUpdatedApp(target); err == nil {
-					return
-				}
+	}
+	isGUILaunch, guiFolder, guiRecursive := parseGUILaunchArgs(os.Args[1:])
+	if applicationMode == "fade" && isGUILaunch {
+		if tryRestoreOriginalLauncher(os.Args[1:]) {
+			return
+		}
+		if target, err := cachedUpdateTarget(); err == nil && target != "" {
+			selfExe, _ := os.Executable()
+			handoffArgs := buildGUIHandoffArgs(selfExe, os.Getpid(), guiFolder, guiRecursive)
+			if err = startUpdatedAppArgs(target, handoffArgs); err == nil {
+				return
 			}
 		}
 	}
 	configureConsole()
-	if len(os.Args) == 1 {
+	if isGUILaunch {
 		acquired, err := acquireGUIInstance()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -526,7 +532,10 @@ func main() {
 		}
 		defer func() { releaseGUIInstance() }()
 		if runtime.GOOS == "windows" {
-			runFolderSession(run, os.Stdin, os.Stdout, os.Stderr)
+			if err = runWindowsGUI(guiFolder, guiRecursive); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
 			return
 		}
 	}
