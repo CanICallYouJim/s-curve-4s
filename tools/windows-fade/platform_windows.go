@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"embed"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,7 +12,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 )
 
@@ -226,14 +223,12 @@ func chooseFolderDialogWithInitial(history []string, check bool, initialFolder s
 			return "", err
 		}
 	}
-	encoded := utf16.Encode([]rune(folderDialog))
-	raw := make([]byte, len(encoded)*2)
-	for i, v := range encoded {
-		binary.LittleEndian.PutUint16(raw[i*2:], v)
+	scriptPath := filepath.Join(temp, "choose-folder.ps1")
+	if err = writeCSWithBOM(scriptPath, []byte(folderDialog)); err != nil {
+		return "", err
 	}
-	script := base64.StdEncoding.EncodeToString(raw)
 	powershell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-	cmd := folderDialogCommand(context.Background(), powershell, "-NoProfile", "-STA", "-EncodedCommand", script)
+	cmd := folderDialogCommand(context.Background(), powershell, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
 	env := append(os.Environ(),
 		"LENA_FADE_EXE="+executable,
 		"LENA_FADE_HISTORY_FILE="+historyTextPath,
