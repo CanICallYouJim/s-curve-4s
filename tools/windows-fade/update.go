@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-var appVersion = "1.2.4"
+var appVersion = "1.2.5"
 var releaseRepository = "CanICallYouJim/s-curve-4s"
 
 // Request deadlines are scoped separately: a small manifest must arrive
