@@ -9,9 +9,46 @@ Add-Type -Path @(
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $isCheck = ($env:LENA_MUSIC_CHECK -eq '1')
+$script:defaultFadeDuration = 4.0
+$script:minFadeDuration = 0.1
+$script:fadeDuration = $script:defaultFadeDuration
+$script:syncingDuration = $false
+
+function Format-FadeDuration([double]$seconds) {
+    $rounded = [Math]::Round($seconds, 2)
+    return $rounded.ToString('0.##', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Parse-FadeDuration([string]$text) {
+    if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    $normalized = $text.Trim().Replace(',', '.')
+    $parsed = 0.0
+    if (-not [double]::TryParse($normalized, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) {
+        return $null
+    }
+    if ([double]::IsNaN($parsed) -or [double]::IsInfinity($parsed)) { return $null }
+    return [Math]::Round($parsed, 2)
+}
+
+function Save-FadeDuration([double]$seconds) {
+    if ([string]::IsNullOrWhiteSpace($env:LENA_FADE_DURATION_FILE)) { return }
+    try {
+        $dir = [IO.Path]::GetDirectoryName($env:LENA_FADE_DURATION_FILE)
+        if (-not [string]::IsNullOrWhiteSpace($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
+        [IO.File]::WriteAllText($env:LENA_FADE_DURATION_FILE, (Format-FadeDuration $seconds), (New-Object System.Text.UTF8Encoding($false)))
+    } catch {}
+}
+
+if (-not $isCheck -and -not [string]::IsNullOrWhiteSpace($env:LENA_FADE_DURATION)) {
+    $initialDur = Parse-FadeDuration $env:LENA_FADE_DURATION
+    if ($null -ne $initialDur -and $initialDur -ge $script:minFadeDuration) {
+        $script:fadeDuration = $initialDur
+    }
+}
+
 $form = New-Object System.Windows.Forms.Form
-$form.Text = if ($isCheck) { 'Проверка музыки' } else { 'S-кривая · 4 сек' }
-$form.ClientSize = if ($isCheck) { New-Object System.Drawing.Size(660,580) } else { New-Object System.Drawing.Size(660,545) }
+$form.Text = if ($isCheck) { 'Проверка музыки' } else { 'S-кривая · ' + (Format-FadeDuration $script:fadeDuration) + ' сек' }
+$form.ClientSize = if ($isCheck) { New-Object System.Drawing.Size(660,580) } else { New-Object System.Drawing.Size(660,585) }
 $form.StartPosition = 'CenterScreen'
 $form.AutoScroll = $true
 $form.FormBorderStyle = 'FixedDialog'
@@ -95,6 +132,53 @@ $logBox.SetBounds(28,70,604,222)
 $logBox.Visible = $false
 $form.Controls.Add($logBox)
 
+$updatePanel = New-Object System.Windows.Forms.Panel
+$updatePanel.SetBounds(28,70,604,222)
+$updatePanel.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#192d37')
+$updatePanel.BorderStyle = 'FixedSingle'
+$updatePanel.Visible = $false
+$form.Controls.Add($updatePanel)
+
+$updateCardTitle = New-Object System.Windows.Forms.Label
+$updateCardTitle.Text = 'Обновление программы'
+$updateCardTitle.Font = New-Object System.Drawing.Font('Segoe UI',13,[System.Drawing.FontStyle]::Bold)
+$updateCardTitle.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#edf5f5')
+$updateCardTitle.TextAlign = 'MiddleCenter'
+$updateCardTitle.SetBounds(20,16,564,28)
+$updatePanel.Controls.Add($updateCardTitle)
+
+$updateCardStage = New-Object System.Windows.Forms.Label
+$updateCardStage.Text = 'Подготавливаем загрузку…'
+$updateCardStage.Font = New-Object System.Drawing.Font('Segoe UI',10)
+$updateCardStage.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#63d7c1')
+$updateCardStage.TextAlign = 'MiddleCenter'
+$updateCardStage.AutoEllipsis = $true
+$updateCardStage.SetBounds(20,50,564,24)
+$updatePanel.Controls.Add($updateCardStage)
+
+$updateCardProgress = New-Object System.Windows.Forms.ProgressBar
+$updateCardProgress.SetBounds(52,82,500,16)
+$updateCardProgress.Minimum = 0
+$updateCardProgress.Maximum = 100
+$updateCardProgress.Style = 'Marquee'
+$updatePanel.Controls.Add($updateCardProgress)
+
+$updateCardWarn = New-Object System.Windows.Forms.Label
+$updateCardWarn.Text = 'Не закрывайте окно и не отключайте интернет — после проверки программа перезапустится автоматически. При отмене или обрыве текущая версия останется рабочей.'
+$updateCardWarn.Font = New-Object System.Drawing.Font('Segoe UI',8.8)
+$updateCardWarn.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#2b2c22')
+$updateCardWarn.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#f7d88b')
+$updateCardWarn.BorderStyle = 'FixedSingle'
+$updateCardWarn.TextAlign = 'MiddleCenter'
+$updateCardWarn.SetBounds(36,110,532,52)
+$updatePanel.Controls.Add($updateCardWarn)
+
+$cancelUpdateButton = New-Object System.Windows.Forms.Button
+$cancelUpdateButton.Text = 'Отменить обновление'
+$cancelUpdateButton.SetBounds(212,174,180,32)
+Set-ButtonTheme $cancelUpdateButton 'secondary'
+$updatePanel.Controls.Add($cancelUpdateButton)
+
 $folders = New-Object System.Windows.Forms.ComboBox
 $folders.SetBounds(28,308,486,30)
 $folders.DropDownStyle = 'DropDown'
@@ -123,10 +207,54 @@ $browse.SetBounds(526,306,106,32)
 Set-ButtonTheme $browse 'browse'
 $form.Controls.Add($browse)
 
+$durationSlider = $null
+$durationBox = $null
+$resetDuration = $null
+if (-not $isCheck) {
+    $durationLabel = New-Object System.Windows.Forms.Label
+    $durationLabel.Text = 'Длительность'
+    $durationLabel.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#edf5f5')
+    $durationLabel.SetBounds(28,354,98,22)
+    $form.Controls.Add($durationLabel)
+
+    $durationSlider = New-Object System.Windows.Forms.TrackBar
+    $durationSlider.Minimum = 1
+    $durationSlider.Maximum = 20
+    $durationSlider.SmallChange = 1
+    $durationSlider.LargeChange = 2
+    $durationSlider.TickStyle = 'None'
+    $durationSlider.AutoSize = $false
+    $durationSlider.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#15232d')
+    $durationSlider.SetBounds(130,350,254,28)
+    $form.Controls.Add($durationSlider)
+
+    $durationBox = New-Object System.Windows.Forms.TextBox
+    $durationBox.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#1e313d')
+    $durationBox.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#edf5f5')
+    $durationBox.BorderStyle = 'FixedSingle'
+    $durationBox.TextAlign = 'Center'
+    $durationBox.SetBounds(394,351,62,26)
+    $toolTip.SetToolTip($durationBox, 'Можно ввести любое значение от 0.1 сек')
+    $form.Controls.Add($durationBox)
+
+    $durationUnit = New-Object System.Windows.Forms.Label
+    $durationUnit.Text = 'сек'
+    $durationUnit.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#91a8aa')
+    $durationUnit.SetBounds(462,354,30,22)
+    $form.Controls.Add($durationUnit)
+
+    $resetDuration = New-Object System.Windows.Forms.Button
+    $resetDuration.Text = 'По умолчанию'
+    $resetDuration.SetBounds(500,348,132,30)
+    Set-ButtonTheme $resetDuration 'secondary'
+    $toolTip.SetToolTip($resetDuration, 'Сбросить на 4 сек (по умолчанию)')
+    $form.Controls.Add($resetDuration)
+}
+
 $note = New-Object System.Windows.Forms.Label
-$note.Text = if ($isCheck) { 'Отчёт и история проверок — в подпапке «Проверка музыки».' } else { 'Только треки этой папки. Результаты — в «S-кривая 4 сек».' }
+$note.Text = if ($isCheck) { 'Отчёт и история проверок — в подпапке «Проверка музыки».' } else { 'Только треки этой папки. Результаты — в «S-кривая ' + (Format-FadeDuration $script:fadeDuration) + ' сек».' }
 $note.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#b5cacc')
-$note.SetBounds(28,346,604,22)
+$note.SetBounds(28,$(if ($isCheck) { 346 } else { 386 }),604,22)
 $form.Controls.Add($note)
 
 $recursive = New-Object System.Windows.Forms.CheckBox
@@ -150,7 +278,7 @@ if ($isCheck) {
     $form.Controls.Add($journalButton)
 }
 
-$statusY = if ($isCheck) { 406 } else { 374 }
+$statusY = if ($isCheck) { 406 } else { 414 }
 $statusLabel = New-Object System.Windows.Forms.Label
 $statusLabel.Text = ''
 $statusLabel.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#edf5f5')
@@ -165,7 +293,7 @@ $progressBar.Maximum = 100
 $progressBar.Visible = $false
 $form.Controls.Add($progressBar)
 
-$updateY = if ($isCheck) { 456 } else { 424 }
+$updateY = if ($isCheck) { 456 } else { 464 }
 $updateLabel = New-Object System.Windows.Forms.Label
 $updateLabel.Text = 'Проверяем обновления…'
 $updateLabel.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#91a8aa')
@@ -181,7 +309,7 @@ $updateButton.Enabled = $false
 Set-ButtonTheme $updateButton 'secondary'
 $form.Controls.Add($updateButton)
 
-$brandY = if ($isCheck) { 502 } else { 468 }
+$brandY = if ($isCheck) { 502 } else { 508 }
 $brand = [IGBrandControl]::new($env:LENA_FADE_BRAND_IMAGE)
 $brand.SetBounds(28,$brandY,112,62)
 $form.Controls.Add($brand)
@@ -217,7 +345,11 @@ $form.AcceptButton = $start
 
 $script:runner = [LauncherRunner]::new()
 $script:busy = $false
+$script:updating = $false
+$script:wasShowingLog = $false
 $script:updateAvailable = $false
+$script:latestVersion = ''
+$script:updateNotes = ''
 $script:closeAfterStop = $false
 $script:stopRequested = $false
 $script:reportPath = $null
@@ -258,11 +390,80 @@ function Remember-FolderItem($path) {
     $folders.Text = $path
 }
 
+function Update-DurationUI([bool]$syncText) {
+    if ($isCheck) { return }
+    $script:syncingDuration = $true
+    try {
+        $formatted = Format-FadeDuration $script:fadeDuration
+        $sliderVal = [int][Math]::Round($script:fadeDuration * 2.0)
+        if ($sliderVal -lt $durationSlider.Minimum) { $sliderVal = $durationSlider.Minimum }
+        if ($sliderVal -gt $durationSlider.Maximum) { $sliderVal = $durationSlider.Maximum }
+        $durationSlider.Value = $sliderVal
+        if ($syncText) { $durationBox.Text = $formatted }
+        $form.Text = 'S-кривая · ' + $formatted + ' сек'
+        $note.Text = 'Только треки этой папки. Результаты — в «S-кривая ' + $formatted + ' сек».'
+        $resetDuration.Enabled = (-not $script:busy) -and ([Math]::Abs($script:fadeDuration - $script:defaultFadeDuration) -gt 0.001)
+    } finally {
+        $script:syncingDuration = $false
+    }
+}
+
+function Commit-DurationBox([bool]$reportError) {
+    if ($isCheck) { return $true }
+    $parsed = Parse-FadeDuration $durationBox.Text
+    if ($null -eq $parsed -or $parsed -lt $script:minFadeDuration) {
+        if ($reportError) {
+            $statusLabel.Text = 'Длительность должна быть не меньше ' + (Format-FadeDuration $script:minFadeDuration) + ' сек.'
+            $toolTip.SetToolTip($statusLabel, $statusLabel.Text)
+        }
+        Update-DurationUI $true
+        return $false
+    }
+    $script:fadeDuration = $parsed
+    Update-DurationUI $true
+    Save-FadeDuration $script:fadeDuration
+    return $true
+}
+
+if (-not $isCheck) {
+    $durationSlider.Add_ValueChanged({
+        if ($script:syncingDuration -or $script:busy) { return }
+        $script:fadeDuration = [Math]::Round($durationSlider.Value / 2.0, 2)
+        Update-DurationUI $true
+        Save-FadeDuration $script:fadeDuration
+    })
+    $durationBox.Add_TextChanged({
+        if ($script:syncingDuration -or $script:busy) { return }
+        $parsed = Parse-FadeDuration $durationBox.Text
+        if ($null -ne $parsed -and $parsed -ge $script:minFadeDuration) {
+            $script:fadeDuration = $parsed
+            Update-DurationUI $false
+            Save-FadeDuration $script:fadeDuration
+        }
+    })
+    $durationBox.Add_Leave({
+        if (-not $script:busy) { [void](Commit-DurationBox $true) }
+    })
+    $resetDuration.Add_Click({
+        if ($script:busy) { return }
+        $script:fadeDuration = $script:defaultFadeDuration
+        Update-DurationUI $true
+        Save-FadeDuration $script:fadeDuration
+    })
+    Update-DurationUI $true
+}
+
 function Set-BusyState([bool]$value) {
     $script:busy = $value
     $folders.Enabled = -not $value
     $browse.Enabled = -not $value
-    if ($isCheck) { $recursive.Enabled = -not $value }
+    if ($isCheck) {
+        $recursive.Enabled = -not $value
+    } else {
+        $durationSlider.Enabled = -not $value
+        $durationBox.Enabled = -not $value
+        $resetDuration.Enabled = (-not $value) -and ([Math]::Abs($script:fadeDuration - $script:defaultFadeDuration) -gt 0.001)
+    }
     $anotherFolder.Enabled = -not $value
     $start.Enabled = (-not $value) -and (-not [string]::IsNullOrWhiteSpace($folders.Text))
     $stopButton.Enabled = $value
@@ -320,17 +521,57 @@ $resultButton.Add_Click({
     }
 })
 
+function Show-UpdateCard([string]$stage, [bool]$canCancel) {
+    if (-not $updatePanel.Visible) {
+        $script:wasShowingLog = $logBox.Visible
+    }
+    $dropZone.Visible = $false
+    $logBox.Visible = $false
+    $anotherFolder.Visible = $false
+    $updatePanel.Visible = $true
+    $updateCardTitle.Text = if ([string]::IsNullOrWhiteSpace($script:latestVersion)) { 'Обновление программы' } else { 'Обновление до версии ' + $script:latestVersion }
+    $updateCardStage.Text = $stage
+    $updateCardProgress.Style = 'Marquee'
+    $updateCardProgress.MarqueeAnimationSpeed = 25
+    $updateCardProgress.Value = 0
+    $cancelUpdateButton.Enabled = $canCancel
+}
+
+function Hide-UpdateCard {
+    $updateCardProgress.MarqueeAnimationSpeed = 0
+    $updatePanel.Visible = $false
+    $logBox.Visible = $script:wasShowingLog
+    $dropZone.Visible = -not $script:wasShowingLog
+    $anotherFolder.Visible = $script:wasShowingLog
+}
+
+$cancelUpdateButton.Add_Click({
+    if (-not $script:busy -or -not $script:updating) { return }
+    $cancelUpdateButton.Enabled = $false
+    $stopButton.Enabled = $false
+    $script:stopRequested = $true
+    $updateCardStage.Text = 'Отменяем загрузку и очищаем временные файлы…'
+    $statusLabel.Text = 'Отменяем загрузку обновления…'
+    $toolTip.SetToolTip($statusLabel, $statusLabel.Text)
+    $script:runner.RequestStop()
+})
+
 $stopButton.Add_Click({
     if (-not $script:busy) { return }
     $stopButton.Enabled = $false
+    if ($script:updating) {
+        $cancelUpdateButton.Enabled = $false
+        $updateCardStage.Text = 'Отменяем загрузку и очищаем временные файлы…'
+    }
     $script:stopRequested = $true
-    $statusLabel.Text = if ($isCheck) { 'Останавливаем проверку и сохраняем готовые результаты…' } else { 'Останавливаем задачу…' }
+    $statusLabel.Text = if ($script:updating) { 'Отменяем загрузку обновления…' } elseif ($isCheck) { 'Останавливаем проверку и сохраняем готовые результаты…' } else { 'Останавливаем задачу…' }
     $toolTip.SetToolTip($statusLabel, $statusLabel.Text)
     $script:runner.RequestStop()
 })
 
 $start.Add_Click({
     if ($script:busy) { return }
+    if (-not $isCheck -and -not (Commit-DurationBox $true)) { return }
     $selected = $folders.Text.Trim()
     if (-not [IO.Directory]::Exists($selected)) {
         [void][System.Windows.Forms.MessageBox]::Show($form,'Выберите существующую папку.','Папка не найдена')
@@ -352,7 +593,7 @@ $start.Add_Click({
             $logTarget = $env:LENA_CHECK_LOG
         } else {
             $script:outputPath = $null
-            $cliArgs = @('--folder', $selected)
+            $cliArgs = @('--folder', $selected, '--duration', (Format-FadeDuration $script:fadeDuration))
             $statusLabel.Text = 'Обработка… Исходные треки остаются на месте.'
             $logTarget = $null
         }
@@ -371,18 +612,26 @@ $start.Add_Click({
 
 $updateButton.Add_Click({
     if ($script:busy) { return }
+    $titleText = if ([string]::IsNullOrWhiteSpace($script:latestVersion)) { 'Установить обновление?' } else { 'Обновить S-кривую до версии ' + $script:latestVersion + '?' }
+    $bodyText = 'Программа скачает новую версию, проверит её и автоматически перезапустится. Во время обновления нельзя обрабатывать музыку.'
+    if (-not [string]::IsNullOrWhiteSpace($script:updateNotes)) {
+        $bodyText = $script:updateNotes + "`r`n`r`n" + $bodyText
+    }
+    $confirm = [System.Windows.Forms.MessageBox]::Show($form, ($titleText + "`r`n`r`n" + $bodyText), 'Обновление программы', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+    if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
     try {
-        $dropZone.Visible = $false
-        $logBox.Clear()
-        $logBox.Visible = $true
-        $anotherFolder.Visible = $true
         $script:stopRequested = $false
+        $script:updating = $true
+        Show-UpdateCard 'Подключаемся к серверу обновлений…' $true
         $statusLabel.Text = 'Загружаем и проверяем обновление…'
         $toolTip.SetToolTip($statusLabel, $statusLabel.Text)
         $script:runner.Start($env:LENA_FADE_EXE, [string[]]@('--install-update'), $null, $false, 'update')
         Set-BusyState $true
+        $progressBar.Visible = $false
         $workTimer.Start()
     } catch {
+        $script:updating = $false
+        Hide-UpdateCard
         Set-BusyState $false
         $statusLabel.Text = 'Не удалось запустить установку обновления.'
     }
@@ -403,11 +652,21 @@ $workTimer.Add_Tick({
     if (-not [string]::IsNullOrEmpty($snap.StatusMessage) -and -not $script:stopRequested -and -not $script:closeAfterStop) {
         $statusLabel.Text = $snap.StatusMessage
         $toolTip.SetToolTip($statusLabel, $snap.StatusMessage)
+        if ($script:updating) {
+            $updateCardStage.Text = if ($snap.HasProgressPercent -and -not $snap.StatusMessage.Contains('%')) { '{0} ({1}%)' -f $snap.StatusMessage, $snap.ProgressPercent } else { $snap.StatusMessage }
+        }
     }
-    if ($snap.HasProgressPercent -and $progressBar.Visible) {
-        $progressBar.Style = 'Continuous'
-        $progressBar.MarqueeAnimationSpeed = 0
-        $progressBar.Value = [Math]::Max(0, [Math]::Min(100, $snap.ProgressPercent))
+    if ($snap.HasProgressPercent) {
+        $clamped = [Math]::Max(0, [Math]::Min(100, $snap.ProgressPercent))
+        if ($script:updating) {
+            $updateCardProgress.Style = 'Continuous'
+            $updateCardProgress.MarqueeAnimationSpeed = 0
+            $updateCardProgress.Value = $clamped
+        } elseif ($progressBar.Visible) {
+            $progressBar.Style = 'Continuous'
+            $progressBar.MarqueeAnimationSpeed = 0
+            $progressBar.Value = $clamped
+        }
     }
     if (-not $snap.Finished) { return }
 
@@ -470,6 +729,10 @@ $workTimer.Add_Tick({
             try { $res = $snap.ResultJson | ConvertFrom-Json } catch {}
         }
         if ($null -ne $res -and -not [string]::IsNullOrWhiteSpace($res.target) -and [string]::IsNullOrWhiteSpace($res.error)) {
+            $cancelUpdateButton.Enabled = $false
+            $updateCardStage.Text = 'Перезапускаем программу…'
+            $updateCardProgress.Style = 'Continuous'
+            $updateCardProgress.Value = 100
             $payload = @{
                 action = 'launch_update'
                 target = [string]$res.target
@@ -477,17 +740,20 @@ $workTimer.Add_Tick({
                 recursive = [bool]$recursive.Checked
             } | ConvertTo-Json -Compress
             [IO.File]::WriteAllText($env:LENA_FADE_SELECTION, $payload, (New-Object System.Text.UTF8Encoding($false)))
+            $script:updating = $false
             Set-BusyState $false
             $form.DialogResult = 'OK'
             $form.Close()
             return
         }
+        $script:updating = $false
+        Hide-UpdateCard
         if ($snap.ExitCode -eq 2) {
-            $statusLabel.Text = 'Обновление отменено.'
+            $statusLabel.Text = 'Загрузка отменена. Текущая версия сохранена.'
         } elseif ($null -ne $res -and -not [string]::IsNullOrWhiteSpace($res.error)) {
-            $statusLabel.Text = 'Не удалось установить обновление: ' + $res.error
+            $statusLabel.Text = 'Обновление не установлено: ' + $res.error
         } else {
-            $statusLabel.Text = 'Не удалось установить обновление.'
+            $statusLabel.Text = 'Не удалось установить обновление. Текущая версия сохранена.'
         }
     }
     $toolTip.SetToolTip($statusLabel, $statusLabel.Text)
@@ -512,6 +778,8 @@ $updateTimer.Add_Tick({
     $updateButton.Visible = $script:updateAvailable
     $updateButton.Enabled = $script:updateAvailable -and (-not $script:busy)
     if ($script:updateAvailable) {
+        $script:latestVersion = [string]$status.latest
+        $script:updateNotes = ([string]$status.notes).Trim()
         $updateLabel.Text = 'Доступна версия ' + $status.latest
         $updateLabel.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#efbd4b')
         $toolTip.SetToolTip($updateLabel, $status.notes)
@@ -535,11 +803,20 @@ $form.Add_FormClosing({
             $script:runner.ForceKill()
             return
         }
+        if ($script:updating) {
+            $confirmClose = [System.Windows.Forms.MessageBox]::Show($form, "Идёт обновление. Отменить загрузку и выйти?`r`nТекущая версия останется рабочей, а недокачанные файлы будут удалены.", 'Отменить обновление?', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+            if ($confirmClose -ne [System.Windows.Forms.DialogResult]::Yes) {
+                $e.Cancel = $true
+                return
+            }
+            $cancelUpdateButton.Enabled = $false
+            $updateCardStage.Text = 'Отменяем загрузку и очищаем временные файлы…'
+        }
         $e.Cancel = $true
         $script:closeAfterStop = $true
         $script:stopRequested = $true
         $stopButton.Enabled = $false
-        $statusLabel.Text = 'Останавливаем задачу и закрываем окно…'
+        $statusLabel.Text = if ($script:updating) { 'Отменяем обновление и закрываем окно…' } else { 'Останавливаем задачу и закрываем окно…' }
         $toolTip.SetToolTip($statusLabel, $statusLabel.Text)
         $script:runner.RequestStop()
     }

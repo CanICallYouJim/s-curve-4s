@@ -65,4 +65,24 @@ func TestFadeCLIResult(t *testing.T) {
 	if result = read(); result.Error == "" || result.Output != "" {
 		t.Fatalf("invalid folder: %+v", result)
 	}
+
+	customArgs := []string{"--folder", folder, "--duration", "3.5", "--tools", filepath.Dir(binaries.ffmpeg), "--result", resultPath}
+	_ = os.Remove(filepath.Join(folder, "broken.mp3"))
+	if err := runFade(customArgs); err != nil {
+		t.Fatalf("custom duration: %v", err)
+	}
+	if result = read(); filepath.Base(result.Output) != "S-кривая 3.5 сек" || result.Done != 1 {
+		t.Fatalf("custom duration result: %+v", result)
+	}
+	if durationPath, err := durationFile(); err != nil || loadDuration(durationPath) != 3.5 {
+		t.Fatalf("saved duration: %v %v", loadDuration(durationPath), err)
+	}
+
+	badDurationArgs := []string{"--folder", folder, "--duration", "0.05", "--tools", filepath.Dir(binaries.ffmpeg), "--result", resultPath}
+	if err := runFade(badDurationArgs); err == nil {
+		t.Fatal("too-short duration accepted")
+	}
+	if result = read(); result.Error == "" || result.Output != "" {
+		t.Fatalf("bad duration result: %+v", result)
+	}
 }

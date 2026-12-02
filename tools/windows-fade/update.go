@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-var appVersion = "1.2.5"
+var appVersion = "1.3.0"
 var releaseRepository = "CanICallYouJim/s-curve-4s"
 
 // Request deadlines are scoped separately: a small manifest must arrive
@@ -325,7 +325,65 @@ func validateUpdateAsset(asset updateAsset) error {
 	return nil
 }
 
+func emitUpdateProgress(w io.Writer, percent int, message string) {
+	if w == nil {
+		return
+	}
+	if percent >= 0 {
+		if percent > 100 {
+			percent = 100
+		}
+		fmt.Fprintf(w, "[Обновление %d%%] %s\n", percent, message)
+		return
+	}
+	fmt.Fprintf(w, "[Обновление] %s\n", message)
+}
+
+func formatMegabytes(bytes int64) string {
+	mb := float64(bytes) / (1024 * 1024)
+	if mb >= 10 {
+		return fmt.Sprintf("%.0f", mb)
+	}
+	return fmt.Sprintf("%.1f", mb)
+}
+
+type progressReader struct {
+	reader      io.Reader
+	total       int64
+	read        int64
+	writer      io.Writer
+	lastPercent int
+	lastEmit    time.Time
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.reader.Read(buf)
+	if n > 0 {
+		p.read += int64(n)
+		now := time.Now()
+		if p.total > 0 {
+			pct := int(p.read * 100 / p.total)
+			if pct > 100 {
+				pct = 100
+			}
+			if pct != p.lastPercent || now.Sub(p.lastEmit) >= 250*time.Millisecond {
+				p.lastPercent = pct
+				p.lastEmit = now
+				emitUpdateProgress(p.writer, pct, fmt.Sprintf("Загружаем новую версию… %s из %s МБ", formatMegabytes(p.read), formatMegabytes(p.total)))
+			}
+		} else if now.Sub(p.lastEmit) >= 250*time.Millisecond {
+			p.lastEmit = now
+			emitUpdateProgress(p.writer, -1, fmt.Sprintf("Загружаем новую версию… %s МБ", formatMegabytes(p.read)))
+		}
+	}
+	return n, err
+}
+
 func downloadUpdate(ctx context.Context, asset updateAsset, destination string) error {
+	return downloadUpdateWithProgress(ctx, asset, destination, nil)
+}
+
+func downloadUpdateWithProgress(ctx context.Context, asset updateAsset, destination string, progress io.Writer) error {
 	if err := validateUpdateAsset(asset); err != nil {
 		return err
 	}
@@ -351,8 +409,29 @@ func downloadUpdate(ctx context.Context, asset updateAsset, destination string) 
 	if err != nil {
 		return err
 	}
+	keepFile := false
+	defer func() {
+		if !keepFile {
+			_ = os.Remove(destination)
+		}
+	}()
+	if response.ContentLength > 0 {
+		emitUpdateProgress(progress, 0, fmt.Sprintf("Загружаем новую версию… 0 из %s МБ", formatMegabytes(response.ContentLength)))
+	} else {
+		emitUpdateProgress(progress, -1, "Загружаем новую версию…")
+	}
 	hash := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, maxUpdateDownload+1))
+	limited := io.LimitReader(response.Body, maxUpdateDownload+1)
+	var source io.Reader = limited
+	if progress != nil {
+		source = &progressReader{
+			reader:      limited,
+			total:       response.ContentLength,
+			writer:      progress,
+			lastPercent: -1,
+		}
+	}
+	size, copyErr := io.Copy(io.MultiWriter(file, hash), source)
 	closeErr := file.Close()
 	if copyErr != nil {
 		return copyErr
@@ -363,9 +442,11 @@ func downloadUpdate(ctx context.Context, asset updateAsset, destination string) 
 	if size > maxUpdateDownload {
 		return errors.New("слишком большой файл обновления")
 	}
+	emitUpdateProgress(progress, 100, "Проверяем целостность файла…")
 	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), asset.SHA256) {
 		return errors.New("контрольная сумма обновления не совпадает; установка отменена")
 	}
+	keepFile = true
 	return nil
 }
 
@@ -452,6 +533,11 @@ func saveInstalledUpdate(root string, current installedUpdate) error {
 }
 
 func installAppUpdate(ctx context.Context) (string, error) {
+	return installAppUpdateWithProgress(ctx, nil)
+}
+
+func installAppUpdateWithProgress(ctx context.Context, progress io.Writer) (string, error) {
+	emitUpdateProgress(progress, -1, "Проверяем информацию о новой версии…")
 	manifest, err := fetchUpdateManifest(ctx)
 	if err != nil {
 		return "", err
@@ -523,7 +609,7 @@ func installAppUpdate(ctx context.Context) (string, error) {
 		return "", err
 	}
 	archive := filepath.Join(staging, "payload")
-	if err = downloadUpdate(ctx, asset, archive); err != nil {
+	if err = downloadUpdateWithProgress(ctx, asset, archive, progress); err != nil {
 		return "", err
 	}
 	stagedTarget, _ := updateTarget(staging)
@@ -535,6 +621,7 @@ func installAppUpdate(ctx context.Context) (string, error) {
 			return "", err
 		}
 	} else {
+		emitUpdateProgress(progress, 100, "Распаковываем обновление…")
 		if err = extractUpdate(archive, staging); err != nil {
 			return "", err
 		}
@@ -560,6 +647,7 @@ func installAppUpdate(ctx context.Context) (string, error) {
 	if err = saveInstalledUpdate(root, installedUpdate{manifest.Version, target}); err != nil {
 		return "", err
 	}
+	emitUpdateProgress(progress, 100, "Подготавливаем перезапуск…")
 	return target, nil
 }
 

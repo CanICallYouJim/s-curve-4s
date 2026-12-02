@@ -40,3 +40,23 @@ func TestFolderHistory(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestDurationPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings", "duration.json")
+	if got := loadDuration(path); got != defaultFadeSeconds {
+		t.Fatalf("default: %v", got)
+	}
+	if err := saveDuration(path, 4.5); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadDuration(path); got != 4.5 {
+		t.Fatalf("saved: %v", got)
+	}
+	if err := saveDuration(path, 0.01); err == nil {
+		t.Fatal("saved below minimum")
+	}
+	os.WriteFile(path, []byte("bad"), 0600)
+	if got := loadDuration(path); got != defaultFadeSeconds {
+		t.Fatalf("corrupt fallback: %v", got)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,30 @@ import (
 	"strings"
 )
 
-const outputName = "S-кривая 4 сек"
+const (
+	defaultFadeSeconds = 4.0
+	minFadeSeconds     = 0.1
+)
+
+func normalizeDuration(seconds float64) (float64, error) {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return 0, errors.New("укажите корректную длительность S-кривой в секундах")
+	}
+	rounded := math.Round(seconds*100) / 100
+	if rounded < minFadeSeconds {
+		return 0, fmt.Errorf("длительность S-кривой должна быть не меньше %s сек", formatDuration(minFadeSeconds))
+	}
+	return rounded, nil
+}
+
+func formatDuration(seconds float64) string {
+	rounded := math.Round(seconds*100) / 100
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
+}
+
+func outputFolderName(seconds float64) string {
+	return fmt.Sprintf("S-кривая %s сек", formatDuration(seconds))
+}
 
 // Audio-only containers. ReadDir deliberately does not visit subdirectories.
 const extensions = ".mp3 .mp2 .wav .wave .flac .m4a .m4b .aac .adts .ogg .oga .opus .wma .aif .aiff .aifc .ape .wv .tta .alac .caf .au .snd .ac3 .eac3 .dts .mka .amr .3ga .dsf .dff .tak .mpc .mp+ .ra .spx .w64 .rf64 .a52 .weba"
@@ -283,7 +307,7 @@ func runAudio(ctx context.Context, binary string, args []string) (int64, error) 
 	return micros, scanErr
 }
 
-func (t tools) convert(ctx context.Context, source, output string) error {
+func (t tools) convert(ctx context.Context, source, output string, duration float64) error {
 	info, err := t.probe(ctx, source)
 	if err != nil {
 		return err
@@ -340,7 +364,7 @@ func (t tools) convert(ctx context.Context, source, output string) error {
 		}
 		args = append(args, "-c:v", "copy")
 	}
-	args = append(args, "-filter_threads", "1", "-af", fadeFilter(original))
+	args = append(args, "-filter_threads", "1", "-af", fadeFilter(original, duration))
 	args = append(args, codec...)
 	args = append(args, muxerOptions(filepath.Ext(output))...)
 	args = append(args, "-progress", "pipe:1", "-stats_period", "3600", draft)
@@ -390,8 +414,8 @@ func abs64(n int64) int64 {
 	return n
 }
 
-func fadeFilter(s stream) string {
-	filter := "asetpts=N/SR/TB,afade=t=in:st=0:d=4:c=hsin"
+func fadeFilter(s stream, duration float64) string {
+	filter := fmt.Sprintf("asetpts=N/SR/TB,afade=t=in:st=0:d=%s:c=hsin", formatDuration(duration))
 	// LAME's CBR/ABR presets attenuate low bitrates. Offset that preset in
 	// float before encoding so the requested unchanged level is restored.
 	if s.Codec == "mp3" {
@@ -415,11 +439,12 @@ func fadeFilter(s stream) string {
 	return filter
 }
 
-func newOutput(folder string) (string, error) {
+func newOutput(folder string, duration float64) (string, error) {
+	baseName := outputFolderName(duration)
 	for i := 1; ; i++ {
-		name := outputName
+		name := baseName
 		if i > 1 {
-			name = fmt.Sprintf("%s (%d)", outputName, i)
+			name = fmt.Sprintf("%s (%d)", baseName, i)
 		}
 		path := filepath.Join(folder, name)
 		err := os.Mkdir(path, 0700)
@@ -432,7 +457,11 @@ func newOutput(folder string) (string, error) {
 	}
 }
 
-func processFolder(ctx context.Context, folder string, t tools, log io.Writer) (string, int, int, error) {
+func processFolder(ctx context.Context, folder string, duration float64, t tools, log io.Writer) (string, int, int, error) {
+	duration, err := normalizeDuration(duration)
+	if err != nil {
+		return "", 0, 0, err
+	}
 	entries, err := os.ReadDir(folder)
 	if err != nil {
 		return "", 0, 0, err
@@ -450,7 +479,7 @@ func processFolder(ctx context.Context, folder string, t tools, log io.Writer) (
 	if len(inputs) == 0 {
 		return "", 0, 0, errors.New("в этой папке не найдены аудиофайлы")
 	}
-	output, err := newOutput(folder)
+	output, err := newOutput(folder, duration)
 	if err != nil {
 		return "", 0, 0, err
 	}
@@ -460,14 +489,14 @@ func processFolder(ctx context.Context, folder string, t tools, log io.Writer) (
 	}
 	defer report.Close()
 	writer := io.MultiWriter(log, report)
-	fmt.Fprintf(writer, "Папка: %s\n%s. Файлов: %d\n", folder, outputName, len(inputs))
+	fmt.Fprintf(writer, "Папка: %s\n%s. Файлов: %d\n", folder, outputFolderName(duration), len(inputs))
 	var done, failed int
 	for i, name := range inputs {
 		if err = ctx.Err(); err != nil {
 			return output, done, failed, err
 		}
 		fmt.Fprintf(writer, "\n[%d/%d] %s\n", i+1, len(inputs), name)
-		err = t.convert(ctx, filepath.Join(folder, name), filepath.Join(output, name))
+		err = t.convert(ctx, filepath.Join(folder, name), filepath.Join(output, name), duration)
 		if err != nil {
 			if ctx.Err() != nil {
 				return output, done, failed, ctx.Err()

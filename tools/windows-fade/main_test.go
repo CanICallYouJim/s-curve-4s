@@ -70,7 +70,7 @@ func TestFolderBoundaryAndParameters(t *testing.T) {
 		}
 	}
 	var log bytes.Buffer
-	output, done, failed, err := processFolder(context.Background(), folder, binaries, &log)
+	output, done, failed, err := processFolder(context.Background(), folder, defaultFadeSeconds, binaries, &log)
 	if err != nil || done != 4 || failed != 1 {
 		t.Fatalf("%d %d %v\n%s", done, failed, err, log.String())
 	}
@@ -95,7 +95,7 @@ func TestFolderBoundaryAndParameters(t *testing.T) {
 	if err != nil || mp3.Bitrate != "128000" {
 		t.Fatalf("MP3 bitrate changed: %+v %v", mp3, err)
 	}
-	second, err := newOutput(folder)
+	second, err := newOutput(folder, defaultFadeSeconds)
 	if err != nil || second == output {
 		t.Fatalf("retry output: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestCancelAndNoPartialOutput(t *testing.T) {
 	fixture(t, binaries.ffmpeg, file, "-c:a", "pcm_s16le")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, _, err := processFolder(ctx, folder, binaries, io.Discard)
+	_, _, _, err := processFolder(ctx, folder, defaultFadeSeconds, binaries, io.Discard)
 	if err == nil {
 		t.Fatal("cancel ignored")
 	}
@@ -165,7 +165,7 @@ func TestOpusAndAlternateExtensions(t *testing.T) {
 				options = []string{"-c:a", "alac", "-f", "ipod"}
 			}
 			fixture(t, binaries.ffmpeg, source, options...)
-			if err := binaries.convert(context.Background(), source, filepath.Join(folder, "output"+extension)); err != nil {
+			if err := binaries.convert(context.Background(), source, filepath.Join(folder, "output"+extension), defaultFadeSeconds); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -180,7 +180,7 @@ func TestLosslessDepthAndLowBitrates(t *testing.T) {
 			folder := t.TempDir()
 			input := filepath.Join(folder, "input"+extension)
 			fixture(t, binaries.ffmpeg, input, "-c:a", codec)
-			if err := binaries.convert(context.Background(), input, filepath.Join(folder, "output"+extension)); err != nil {
+			if err := binaries.convert(context.Background(), input, filepath.Join(folder, "output"+extension), defaultFadeSeconds); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -191,7 +191,7 @@ func TestLosslessDepthAndLowBitrates(t *testing.T) {
 			input := filepath.Join(folder, "input.mp3")
 			output := filepath.Join(folder, "output.mp3")
 			fixture(t, binaries.ffmpeg, input, "-c:a", "libmp3lame", "-b:a", bitrate)
-			if err := binaries.convert(context.Background(), input, output); err != nil {
+			if err := binaries.convert(context.Background(), input, output, defaultFadeSeconds); err != nil {
 				t.Fatal(err)
 			}
 			x, y := samples(t, binaries.ffmpeg, input), samples(t, binaries.ffmpeg, output)
@@ -220,5 +220,55 @@ func TestAMRDoesNotSilentlyChangeBitrate(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s must report unsupported bitrate mode", codec)
 		}
+	}
+}
+
+func TestCustomDurationAndValidation(t *testing.T) {
+	for _, invalid := range []float64{-1, 0, 0.05, math.NaN(), math.Inf(1)} {
+		if _, err := normalizeDuration(invalid); err == nil {
+			t.Fatalf("accepted invalid duration %v", invalid)
+		}
+	}
+	if got := outputFolderName(4); got != "S-кривая 4 сек" {
+		t.Fatalf("folder 4: %s", got)
+	}
+	if got := outputFolderName(4.5); got != "S-кривая 4.5 сек" {
+		t.Fatalf("folder 4.5: %s", got)
+	}
+	if got := outputFolderName(12.25); got != "S-кривая 12.25 сек" {
+		t.Fatalf("folder 12.25: %s", got)
+	}
+
+	binaries := testTools(t)
+	folder := t.TempDir()
+	source := filepath.Join(folder, "tone.wav")
+	fixture(t, binaries.ffmpeg, source, "-c:a", "pcm_s24le")
+
+	var log bytes.Buffer
+	output, done, failed, err := processFolder(context.Background(), folder, 2.5, binaries, &log)
+	if err != nil || done != 1 || failed != 0 {
+		t.Fatalf("2.5s: %d %d %v\n%s", done, failed, err, log.String())
+	}
+	if filepath.Base(output) != "S-кривая 2.5 сек" {
+		t.Fatalf("unexpected folder name: %s", filepath.Base(output))
+	}
+	x := samples(t, binaries.ffmpeg, source)
+	y := samples(t, binaries.ffmpeg, filepath.Join(output, "tone.wav"))
+	for _, second := range []float64{0.5, 1.25, 2.0, 3.0} {
+		var xy, xx float64
+		for i := int((second - .03) * 44100); i < int((second+.03)*44100); i++ {
+			xy += float64(x[i]) * float64(y[i])
+			xx += float64(x[i]) * float64(x[i])
+		}
+		expected := .5 - .5*math.Cos(math.Pi*math.Min(second/2.5, 1))
+		if math.Abs(xy/xx-expected) > .025 {
+			t.Fatalf("gain at %.2f: %.4f expected %.4f", second, xy/xx, expected)
+		}
+	}
+
+	// Duration longer than track length (no upper limit) must still succeed.
+	longOut, done, failed, err := processFolder(context.Background(), folder, 15, binaries, io.Discard)
+	if err != nil || done != 1 || failed != 0 || filepath.Base(longOut) != "S-кривая 15 сек" {
+		t.Fatalf("15s: %s %d %d %v", longOut, done, failed, err)
 	}
 }

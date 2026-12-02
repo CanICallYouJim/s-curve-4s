@@ -56,7 +56,7 @@ func updateCommand(args []string) (bool, error) {
 			Target string `json:"target"`
 		}{status, target}
 	} else {
-		target, e := installAppUpdate(ctx)
+		target, e := installAppUpdateWithProgress(ctx, os.Stdout)
 		err = e
 		message := ""
 		if err != nil {

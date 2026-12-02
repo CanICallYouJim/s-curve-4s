@@ -413,3 +413,73 @@ func TestUpdateManifestRetriesFiveTimesWithBackoff(t *testing.T) {
 		t.Fatalf("expected 5 failed attempts, got len=%d status=%+v", len(attempts), status)
 	}
 }
+
+type failingReader struct {
+	sent bool
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if !f.sent {
+		f.sent = true
+		n := copy(p, []byte("MZpartial-download-bytes"))
+		return n, nil
+	}
+	return 0, errors.New("connection reset by peer")
+}
+
+func TestUpdateProgressAndCleanupOnInterrupt(t *testing.T) {
+	root := updateTestHome(t)
+	updatePlatform = "windows"
+	payload := append([]byte("MZ"), make([]byte, 256*1024)...)
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+	manifestJSON := `{"version":"1.3.0","notes":"ok","windows":{"url":"https://github.com/CanICallYouJim/s-curve-4s/releases/download/v1.3.0/app.exe","sha256":"` + hexSum + `"}}`
+
+	// 1. Interrupted download must delete partial files and staging directories.
+	updateHTTPClient = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "update.json") {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(manifestJSON))}, nil
+		}
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(payload)),
+			Body:          io.NopCloser(&failingReader{}),
+		}, nil
+	})}
+	var interruptedLog bytes.Buffer
+	if _, err := installAppUpdateWithProgress(context.Background(), &interruptedLog); err == nil {
+		t.Fatal("interrupted download succeeded")
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "install-") || entry.Name() == "1.3.0" || entry.Name() == "current.json" {
+			t.Fatalf("leftover after interrupted update: %s", entry.Name())
+		}
+	}
+
+	// 2. Successful download emits progress percentages and verification stage.
+	updateHTTPClient = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "update.json") {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(manifestJSON))}, nil
+		}
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(payload)),
+			Body:          io.NopCloser(bytes.NewReader(payload)),
+		}, nil
+	})}
+	var okLog bytes.Buffer
+	target, err := installAppUpdateWithProgress(context.Background(), &okLog)
+	if err != nil || target == "" {
+		t.Fatalf("install with progress: %s %v", target, err)
+	}
+	out := okLog.String()
+	for _, want := range []string{"[Обновление 0%]", "[Обновление 100%]", "Проверяем целостность", "Подготавливаем перезапуск"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing progress marker %q in:\n%s", want, out)
+		}
+	}
+}

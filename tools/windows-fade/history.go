@@ -54,6 +54,58 @@ func loadHistory(path string) []string {
 	return result
 }
 
+func durationFile() (string, error) {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "LenaDJ", "SCurve", "duration.json"), nil
+}
+
+func loadDuration(path string) float64 {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return defaultFadeSeconds
+	}
+	var seconds float64
+	if json.Unmarshal(data, &seconds) != nil {
+		return defaultFadeSeconds
+	}
+	valid, err := normalizeDuration(seconds)
+	if err != nil {
+		return defaultFadeSeconds
+	}
+	return valid
+}
+
+func saveDuration(path string, seconds float64) error {
+	valid, err := normalizeDuration(seconds)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(valid)
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), "duration-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(data)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), path)
+}
+
 func saveHistory(path string, history []string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err

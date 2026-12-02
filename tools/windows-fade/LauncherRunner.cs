@@ -210,6 +210,29 @@ internal sealed class ProgressParser
             return null;
         }
 
+        string updatePrefix = "[\u041e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435 ";
+        if (line.StartsWith(updatePrefix, StringComparison.Ordinal))
+        {
+            int close = line.IndexOf("%]", updatePrefix.Length, StringComparison.Ordinal);
+            int pct;
+            if (close > updatePrefix.Length && int.TryParse(line.Substring(updatePrefix.Length, close - updatePrefix.Length), out pct) && pct >= 0 && pct <= 100)
+            {
+                LauncherProgress p = new LauncherProgress();
+                p.Message = line.Substring(close + 2).Trim();
+                p.Percent = pct;
+                p.HasPercent = true;
+                return p;
+            }
+        }
+        string updateSimplePrefix = "[\u041e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435] ";
+        if (line.StartsWith(updateSimplePrefix, StringComparison.Ordinal))
+        {
+            LauncherProgress p = new LauncherProgress();
+            p.Message = line.Substring(updateSimplePrefix.Length).Trim();
+            p.HasPercent = false;
+            return p;
+        }
+
         if (line.StartsWith("[", StringComparison.Ordinal))
         {
             int closeBracket = line.IndexOf(']');

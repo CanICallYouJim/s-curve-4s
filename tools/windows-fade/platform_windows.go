@@ -255,6 +255,11 @@ func chooseFolderDialogWithInitial(history []string, check bool, initialFolder s
 	}
 	if check {
 		env = append(env, "LENA_MUSIC_CHECK=1")
+	} else if durationPath, dErr := durationFile(); dErr == nil {
+		env = append(env,
+			"LENA_FADE_DURATION="+formatDuration(loadDuration(durationPath)),
+			"LENA_FADE_DURATION_FILE="+durationPath,
+		)
 	}
 	cmd.Env = env
 	var housekeeping sync.WaitGroup

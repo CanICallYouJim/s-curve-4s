@@ -4,6 +4,40 @@ import UniformTypeIdentifiers
 private let ink = NSColor(calibratedRed: 21/255, green: 35/255, blue: 45/255, alpha: 1)
 private let mint = NSColor(calibratedRed: 99/255, green: 215/255, blue: 193/255, alpha: 1)
 private let muted = NSColor(calibratedRed: 145/255, green: 168/255, blue: 170/255, alpha: 1)
+private let defaultFadeDuration = 4.0
+private let minFadeDuration = 0.1
+private let sliderMinDuration = 0.5
+private let sliderMaxDuration = 10.0
+
+func formatDuration(_ seconds: Double) -> String {
+    let rounded = (seconds * 100).rounded() / 100
+    if rounded.rounded() == rounded {
+        return String(format: "%.0f", rounded)
+    }
+    if (rounded * 10).rounded() == rounded * 10 {
+        return String(format: "%.1f", rounded)
+    }
+    return String(format: "%.2f", rounded)
+}
+
+func parseDuration(_ text: String) -> Double? {
+    let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+    guard !normalized.isEmpty, let value = Double(normalized), value.isFinite else { return nil }
+    return (value * 100).rounded() / 100
+}
+
+func parseUpdateProgressLine(_ line: String) -> (percent: Int?, message: String)? {
+    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("[Обновление] ") {
+        return (nil, String(trimmed.dropFirst("[Обновление] ".count)))
+    }
+    let prefix = "[Обновление "
+    guard trimmed.hasPrefix(prefix), let close = trimmed.range(of: "%]") else { return nil }
+    let pctStr = String(trimmed[trimmed.index(trimmed.startIndex, offsetBy: prefix.count)..<close.lowerBound])
+    guard let pct = Int(pctStr), pct >= 0, pct <= 100 else { return nil }
+    let msg = trimmed[close.upperBound...].trimmingCharacters(in: .whitespaces)
+    return (pct, msg)
+}
 
 func selectedDirectory(_ urls: [URL]) -> URL? {
     guard urls.count == 1, let url = urls.first, url.isFileURL else { return nil }
@@ -203,10 +237,15 @@ func versionBanner(_ update: UpdateStatus, fallback: String) -> String {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSComboBoxDelegate {
     private var window: NSWindow!
-    private let folders = FolderBox(frame: NSRect(x: 28, y: 138, width: 486, height: 28))
-    private let dropZone = FolderDropZone(frame: NSRect(x: 28, y: 182, width: 604, height: 222))
-    private let scroll = NSScrollView(frame: NSRect(x: 28, y: 182, width: 604, height: 222))
+    private let folders = FolderBox(frame: NSRect(x: 28, y: 174, width: 486, height: 28))
+    private let dropZone = FolderDropZone(frame: NSRect(x: 28, y: 218, width: 604, height: 222))
+    private let scroll = NSScrollView(frame: NSRect(x: 28, y: 218, width: 604, height: 222))
     private var browse: NSButton!
+    private var durationSlider: NSSlider!
+    private var durationField: NSTextField!
+    private var resetDurationButton: NSButton!
+    private var noteLabel: NSTextField!
+    private var durationSeconds: Double = defaultFadeDuration
     private var start: NSButton!
     private var stop: NSButton!
     private var reveal: NSButton!
@@ -215,14 +254,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
     private var versionLabel: NSTextField!
     private var updateBanner: NSView!
     private var updateButton: NSButton!
+    private var updateCard: NSView!
+    private var updateCardTitle: NSTextField!
+    private var updateCardStage: NSTextField!
+    private var updateProgress: NSProgressIndicator!
+    private var cancelUpdateButton: NSButton!
+    private var wasShowingLogBeforeUpdate = false
     private var updateTimer: Timer?
     private var checkProcess: Process?
     private let checkCleanup = DispatchGroup()
     private var updateProcess: Process?
     private var updateAvailable = false
+    private var latestVersion = ""
+    private var updateNotes = ""
     private var cachedTarget = ""
     private var openingUpdate = false
-    private var currentVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.5" }
+    private var currentVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0" }
     private let log = NSTextView()
     private var logBytes = Data()
     private var process: Process?
@@ -234,9 +281,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LenaDJ/SCurve/folders.json")
     }
+    private var durationURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LenaDJ/SCurve/duration.json")
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        durationSeconds = loadSavedDuration()
         buildWindow()
         refreshHistory()
+        applyDurationUI(syncTextField: true)
         if let index = CommandLine.arguments.firstIndex(of: "--folder"), index + 1 < CommandLine.arguments.count,
            let folder = selectedDirectory([URL(fileURLWithPath: CommandLine.arguments[index + 1])]) { pendingFolder = folder }
         if let folder = pendingFolder { setFolder(folder); pendingFolder = nil }
@@ -265,17 +318,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         return button
     }
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 520), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "S-кривая · 4 сек"
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 556), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "S-кривая · \(formatDuration(durationSeconds)) сек"
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
-        let root = DropView(frame: NSRect(x: 0, y: 0, width: 660, height: 520))
+        let root = DropView(frame: NSRect(x: 0, y: 0, width: 660, height: 556))
         root.canDrop = { [weak self] in self?.busy == false }
         root.accept = { [weak self] in self?.setFolder($0) }
         root.hover = { [weak self] active in self?.dropZone.highlighted = active }
         window.contentView = root
-        updateBanner = NSView(frame: NSRect(x: 20, y: 470, width: 620, height: 38))
+        updateBanner = NSView(frame: NSRect(x: 20, y: 506, width: 620, height: 38))
         updateBanner.wantsLayer = true
         updateBanner.layer?.cornerRadius = 8
         updateBanner.layer?.backgroundColor = mint.withAlphaComponent(0.08).cgColor
@@ -283,12 +336,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         updateBanner.layer?.borderWidth = 1
         updateBanner.isHidden = true
         root.addSubview(updateBanner)
-        versionLabel = label("Версия \(currentVersion) · Проверяем обновления…", NSRect(x: 28, y: 478, width: 450, height: 24), size: 12, color: muted)
+        versionLabel = label("Версия \(currentVersion) · Проверяем обновления…", NSRect(x: 28, y: 514, width: 450, height: 24), size: 12, color: muted)
         versionLabel.lineBreakMode = .byTruncatingTail
-        updateButton = button("Обновить", NSRect(x: 490, y: 474, width: 142, height: 30), #selector(installUpdate))
+        updateButton = button("Обновить", NSRect(x: 490, y: 510, width: 142, height: 30), #selector(installUpdate))
         updateButton.isHidden = true
         updateButton.isEnabled = false
-        _ = label("Плавное начало музыки", NSRect(x: 28, y: 415, width: 604, height: 36), size: 26, bold: true)
+        _ = label("Плавное начало музыки", NSRect(x: 28, y: 451, width: 604, height: 36), size: 26, bold: true)
         root.addSubview(dropZone)
         folders.numberOfVisibleItems = 6
         folders.isEditable = true
@@ -299,8 +352,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         folders.canDrop = { [weak self] in self?.busy == false }
         folders.accept = { [weak self] in self?.setFolder($0) }
         root.addSubview(folders)
-        browse = button("Обзор…", NSRect(x: 526, y: 136, width: 106, height: 32), #selector(chooseFolder))
-        _ = label("Только треки этой папки. Результаты — в «S-кривая 4 сек».", NSRect(x: 28, y: 105, width: 604, height: 24), color: muted)
+        browse = button("Обзор…", NSRect(x: 526, y: 172, width: 106, height: 32), #selector(chooseFolder))
+        _ = label("Длительность", NSRect(x: 28, y: 138, width: 98, height: 20))
+        durationSlider = NSSlider(value: defaultFadeDuration, minValue: sliderMinDuration, maxValue: sliderMaxDuration, target: self, action: #selector(durationSliderChanged))
+        durationSlider.frame = NSRect(x: 130, y: 136, width: 254, height: 24)
+        durationSlider.isContinuous = true
+        durationSlider.setAccessibilityLabel("Длительность S-кривой")
+        root.addSubview(durationSlider)
+        durationField = NSTextField(frame: NSRect(x: 394, y: 136, width: 62, height: 24))
+        durationField.alignment = .center
+        durationField.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        durationField.delegate = self
+        durationField.setAccessibilityLabel("Длительность в секундах")
+        durationField.toolTip = "Можно ввести любое значение от 0.1 сек"
+        root.addSubview(durationField)
+        _ = label("сек", NSRect(x: 462, y: 138, width: 30, height: 20), color: muted)
+        resetDurationButton = button("По умолчанию", NSRect(x: 500, y: 132, width: 132, height: 30), #selector(resetDuration))
+        resetDurationButton.toolTip = "Сбросить на 4 сек (по умолчанию)"
+        noteLabel = label("", NSRect(x: 28, y: 105, width: 604, height: 24), color: muted)
         status = label("", NSRect(x: 28, y: 80, width: 604, height: 22))
         status.lineBreakMode = .byTruncatingMiddle
         scroll.isHidden = true
@@ -325,6 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         log.textContainer?.widthTracksTextView = true
         scroll.documentView = log
         root.addSubview(scroll)
+        buildUpdateCard(in: root)
         let brand = BrandView(frame: NSRect(x: 28, y: 22, width: 112, height: 62), resource: Bundle.main.url(forResource: "brand", withExtension: "png"))
         root.addSubview(brand)
         anotherFolder = button("Другая папка", NSRect(x: 148, y: 38, width: 136, height: 32), #selector(showFolderSelection))
@@ -352,6 +422,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         editItem.submenu = editMenu
         NSApp.mainMenu = menu
     }
+    private func buildUpdateCard(in root: NSView) {
+        updateCard = NSView(frame: NSRect(x: 28, y: 218, width: 604, height: 222))
+        updateCard.wantsLayer = true
+        updateCard.layer?.cornerRadius = 14
+        updateCard.layer?.backgroundColor = NSColor(calibratedRed: 25/255, green: 45/255, blue: 55/255, alpha: 1).cgColor
+        updateCard.layer?.borderColor = mint.withAlphaComponent(0.55).cgColor
+        updateCard.layer?.borderWidth = 1.5
+        updateCard.isHidden = true
+
+        updateCardTitle = NSTextField(labelWithString: "Обновление программы")
+        updateCardTitle.frame = NSRect(x: 24, y: 178, width: 556, height: 26)
+        updateCardTitle.alignment = .center
+        updateCardTitle.font = .boldSystemFont(ofSize: 18)
+        updateCardTitle.textColor = .white
+        updateCard.addSubview(updateCardTitle)
+
+        updateCardStage = NSTextField(labelWithString: "Подготавливаем загрузку…")
+        updateCardStage.frame = NSRect(x: 24, y: 148, width: 556, height: 22)
+        updateCardStage.alignment = .center
+        updateCardStage.font = .systemFont(ofSize: 13, weight: .medium)
+        updateCardStage.textColor = mint
+        updateCardStage.lineBreakMode = .byTruncatingTail
+        updateCard.addSubview(updateCardStage)
+
+        updateProgress = NSProgressIndicator(frame: NSRect(x: 52, y: 120, width: 500, height: 18))
+        updateProgress.style = .bar
+        updateProgress.minValue = 0
+        updateProgress.maxValue = 100
+        updateProgress.isIndeterminate = true
+        updateCard.addSubview(updateProgress)
+
+        let amber = NSColor(calibratedRed: 239/255, green: 189/255, blue: 75/255, alpha: 1)
+        let warnBox = NSView(frame: NSRect(x: 36, y: 54, width: 532, height: 54))
+        warnBox.wantsLayer = true
+        warnBox.layer?.cornerRadius = 8
+        warnBox.layer?.backgroundColor = amber.withAlphaComponent(0.10).cgColor
+        warnBox.layer?.borderColor = amber.withAlphaComponent(0.45).cgColor
+        warnBox.layer?.borderWidth = 1
+        updateCard.addSubview(warnBox)
+
+        let warnLabel = NSTextField(wrappingLabelWithString: "Не закрывайте окно и не отключайте интернет — после проверки программа перезапустится автоматически. При отмене или обрыве текущая версия останется рабочей.")
+        warnLabel.frame = NSRect(x: 12, y: 6, width: 508, height: 42)
+        warnLabel.font = .systemFont(ofSize: 11.5)
+        warnLabel.textColor = NSColor(calibratedRed: 247/255, green: 216/255, blue: 139/255, alpha: 1)
+        warnLabel.alignment = .center
+        warnBox.addSubview(warnLabel)
+
+        cancelUpdateButton = NSButton(title: "Отменить обновление", target: self, action: #selector(stopProcessing))
+        cancelUpdateButton.frame = NSRect(x: 212, y: 14, width: 180, height: 30)
+        cancelUpdateButton.bezelStyle = .rounded
+        updateCard.addSubview(cancelUpdateButton)
+
+        root.addSubview(updateCard)
+    }
+    private func showUpdateCard(stage: String, canCancel: Bool) {
+        if updateCard.isHidden {
+            wasShowingLogBeforeUpdate = !scroll.isHidden
+        }
+        dropZone.isHidden = true
+        scroll.isHidden = true
+        updateCard.isHidden = false
+        updateCardTitle.stringValue = latestVersion.isEmpty ? "Обновление программы" : "Обновление до версии \(latestVersion)"
+        updateCardStage.stringValue = stage
+        updateProgress.isIndeterminate = true
+        updateProgress.doubleValue = 0
+        updateProgress.startAnimation(nil)
+        cancelUpdateButton.isEnabled = canCancel
+    }
+    private func updateCardProgress(percent: Int?, stage: String) {
+        if let percent {
+            if updateProgress.isIndeterminate {
+                updateProgress.stopAnimation(nil)
+                updateProgress.isIndeterminate = false
+            }
+            updateProgress.doubleValue = Double(percent)
+        }
+        if !stage.isEmpty {
+            updateCardStage.stringValue = percent != nil && !stage.contains("%") ? "\(stage) (\(percent!)%)" : stage
+            status.stringValue = stage
+        }
+    }
+    private func hideUpdateCard() {
+        updateProgress.stopAnimation(nil)
+        updateCard.isHidden = true
+        scroll.isHidden = !wasShowingLogBeforeUpdate
+        dropZone.isHidden = wasShowingLogBeforeUpdate
+    }
     private func refreshHistory() {
         let prior = folders.stringValue
         let history = (try? Data(contentsOf: historyURL)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
@@ -359,9 +516,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         folders.addItems(withObjectValues: Array(history.prefix(6)))
         folders.stringValue = prior.isEmpty ? (history.first ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music").path) : prior
     }
+    private func loadSavedDuration() -> Double {
+        guard let data = try? Data(contentsOf: durationURL),
+              let value = try? JSONDecoder().decode(Double.self, from: data),
+              value.isFinite, value >= minFadeDuration else {
+            return defaultFadeDuration
+        }
+        return (value * 100).rounded() / 100
+    }
+    private func saveDuration(_ value: Double) {
+        let dir = durationURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode((value * 100).rounded() / 100) {
+            try? data.write(to: durationURL, options: .atomic)
+        }
+    }
+    private func applyDurationUI(syncTextField: Bool) {
+        let formatted = formatDuration(durationSeconds)
+        durationSlider.doubleValue = min(max(durationSeconds, sliderMinDuration), sliderMaxDuration)
+        if syncTextField {
+            durationField.stringValue = formatted
+        }
+        window.title = "S-кривая · \(formatted) сек"
+        noteLabel.stringValue = "Только треки этой папки. Результаты — в «S-кривая \(formatted) сек»."
+        resetDurationButton.isEnabled = !busy && abs(durationSeconds - defaultFadeDuration) > 0.001
+    }
+    @objc private func durationSliderChanged() {
+        guard !busy else { return }
+        let snapped = (durationSlider.doubleValue * 2).rounded() / 2
+        durationSeconds = max(sliderMinDuration, snapped)
+        applyDurationUI(syncTextField: true)
+        saveDuration(durationSeconds)
+    }
+    @objc private func resetDuration() {
+        guard !busy else { return }
+        durationSeconds = defaultFadeDuration
+        applyDurationUI(syncTextField: true)
+        saveDuration(durationSeconds)
+    }
+    @discardableResult
+    private func commitDurationField(reportError: Bool) -> Bool {
+        guard let parsed = parseDuration(durationField.stringValue), parsed >= minFadeDuration else {
+            if reportError {
+                status.stringValue = "Длительность должна быть не меньше \(formatDuration(minFadeDuration)) сек."
+            }
+            applyDurationUI(syncTextField: true)
+            return false
+        }
+        durationSeconds = parsed
+        applyDurationUI(syncTextField: true)
+        saveDuration(durationSeconds)
+        return true
+    }
     func controlTextDidChange(_ notification: Notification) {
+        if let field = notification.object as? NSTextField, field === durationField {
+            if let parsed = parseDuration(durationField.stringValue), parsed >= minFadeDuration {
+                durationSeconds = parsed
+                applyDurationUI(syncTextField: false)
+                saveDuration(durationSeconds)
+            }
+            return
+        }
         dropZone.selected = false
         if !dropZone.isHidden { status.stringValue = "" }
+    }
+    func controlTextDidEndEditing(_ notification: Notification) {
+        if let field = notification.object as? NSTextField, field === durationField {
+            commitDurationField(reportError: true)
+        }
     }
     func comboBoxSelectionDidChange(_ notification: Notification) {
         let path = folders.objectValueOfSelectedItem as? String ?? ""
@@ -398,6 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
     }
     @objc private func startProcessing() {
         guard !busy else { return }
+        guard commitDurationField(reportError: true) else { return }
         let path = (folders.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
         guard !path.isEmpty, let folder = selectedDirectory([URL(fileURLWithPath: path)]) else {
             status.stringValue = "Выберите существующую папку."
@@ -415,7 +638,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         let resultURL = temporary.appendingPathComponent("result.json")
         let task = Process()
         task.executableURL = executable.deletingLastPathComponent().appendingPathComponent("fade-engine")
-        task.arguments = ["--folder", folder.path, "--tools", resources.appendingPathComponent("tools").path, "--result", resultURL.path]
+        task.arguments = ["--folder", folder.path, "--duration", formatDuration(durationSeconds), "--tools", resources.appendingPathComponent("tools").path, "--result", resultURL.path]
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = pipe
@@ -454,9 +677,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
     private func setBusy(_ value: Bool) {
         folders.isEnabled = !value
         browse.isEnabled = !value
+        durationSlider.isEnabled = !value
+        durationField.isEnabled = !value
+        resetDurationButton.isEnabled = !value && abs(durationSeconds - defaultFadeDuration) > 0.001
         start.isEnabled = !value
         anotherFolder.isEnabled = !value
+        reveal.isEnabled = !value && output != nil
         stop.isEnabled = value && (process != nil || updateProcess != nil)
+        cancelUpdateButton.isEnabled = updateProcess != nil && !openingUpdate
         updateButton.isEnabled = !value && checkProcess == nil && updateAvailable
     }
     private func finished(_ result: EngineResult?, exitCode: Int32) {
@@ -476,6 +704,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
     @objc private func stopProcessing() {
         if let updateProcess, updateProcess.isRunning {
             stop.isEnabled = false
+            cancelUpdateButton.isEnabled = false
+            updateCardStage.stringValue = "Отменяем загрузку и очищаем временные файлы…"
             status.stringValue = "Отменяем загрузку обновления…"
             updateProcess.interrupt()
             return
@@ -487,7 +717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
     }
     // The updater runs separately from audio conversion. Checking availability
     // never blocks the window, and installation cannot start while music is busy.
-    private func launchUpdateCommand(_ mode: String, cleanupCache: Bool = false, refresh: Bool = false, completion: @escaping (Data?, Int32) -> Void) throws -> Process {
+    private func launchUpdateCommand(_ mode: String, cleanupCache: Bool = false, refresh: Bool = false, onOutputLine: ((String) -> Void)? = nil, completion: @escaping (Data?, Int32) -> Void) throws -> Process {
         guard let executable = Bundle.main.executableURL else {
             throw NSError(domain: "IGUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: "Не найден движок обновления."])
         }
@@ -505,7 +735,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
                 task.arguments?.append(contentsOf: ["--protect-app", path])
             }
         }
-        task.standardOutput = FileHandle.nullDevice
+        let pipe = onOutputLine != nil ? Pipe() : nil
+        task.standardOutput = pipe ?? FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
         task.standardInput = FileHandle.nullDevice
         do { try task.run() }
@@ -513,6 +744,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         let cleanup = mode == "--update-status" ? checkCleanup : nil
         cleanup?.enter()
         DispatchQueue.global(qos: .utility).async {
+            if let pipe, let onOutputLine {
+                var pending = Data()
+                while true {
+                    let chunk = pipe.fileHandleForReading.availableData
+                    if chunk.isEmpty { break }
+                    pending.append(chunk)
+                    while let nl = pending.firstIndex(of: 0x0A) {
+                        let lineData = pending.prefix(upTo: nl)
+                        pending.removeSubrange(...nl)
+                        let line = String(decoding: lineData, as: UTF8.self)
+                        DispatchQueue.main.async { onOutputLine(line) }
+                    }
+                }
+                if !pending.isEmpty {
+                    let line = String(decoding: pending, as: UTF8.self)
+                    DispatchQueue.main.async { onOutputLine(line) }
+                }
+            }
             task.waitUntilExit()
             let data = try? Data(contentsOf: resultURL)
             try? FileManager.default.removeItem(at: temporary)
@@ -538,6 +787,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
                 if !update.error.isEmpty && self.updateAvailable { return }
                 self.versionLabel.stringValue = versionBanner(update, fallback: self.currentVersion)
                 self.versionLabel.toolTip = update.error.isEmpty ? update.notes : update.error
+                self.latestVersion = update.latest
+                self.updateNotes = update.notes.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.cachedTarget = update.target
                 self.updateAvailable = update.available || !update.target.isEmpty
                 self.updateBanner.isHidden = !self.updateAvailable
@@ -554,38 +805,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
     @objc private func installUpdate() {
         guard !busy, checkProcess == nil, updateAvailable else { return }
         if !cachedTarget.isEmpty { openUpdatedApp(cachedTarget); return }
+        let confirm = NSAlert()
+        confirm.messageText = latestVersion.isEmpty ? "Установить обновление?" : "Обновить S-кривую до версии \(latestVersion)?"
+        let baseInfo = "Программа скачает новую версию, проверит её и автоматически перезапустится. Во время обновления нельзя обрабатывать музыку."
+        confirm.informativeText = updateNotes.isEmpty ? baseInfo : "\(updateNotes)\n\n\(baseInfo)"
+        confirm.addButton(withTitle: "Обновить")
+        confirm.addButton(withTitle: "Позже")
+        if confirm.runModal() != .alertFirstButtonReturn { return }
         do {
-            updateProcess = try launchUpdateCommand("--install-update") { [weak self] data, exitCode in
+            showUpdateCard(stage: "Подключаемся к серверу обновлений…", canCancel: true)
+            updateProcess = try launchUpdateCommand("--install-update", onOutputLine: { [weak self] line in
+                guard let self, let parsed = parseUpdateProgressLine(line) else { return }
+                self.updateCardProgress(percent: parsed.percent, stage: parsed.message)
+            }) { [weak self] data, exitCode in
                 guard let self else { return }
                 self.updateProcess = nil
                 self.setBusy(false)
                 if self.quitAfterStop { NSApp.reply(toApplicationShouldTerminate: true); return }
                 guard let data, let result = try? JSONDecoder().decode(UpdateInstallResult.self, from: data) else {
+                    self.hideUpdateCard()
                     self.status.stringValue = exitCode == 2 ? "Загрузка отменена. Текущая версия сохранена." : "Не удалось установить обновление. Текущая версия сохранена."
                     return
                 }
                 if !result.error.isEmpty {
+                    self.hideUpdateCard()
                     self.status.stringValue = exitCode == 2 ? "Загрузка отменена. Текущая версия сохранена." : "Обновление не установлено: \(result.error)"
                     return
                 }
-                guard !result.target.isEmpty else { self.status.stringValue = "Обновление не найдено. Текущая версия сохранена."; return }
+                guard !result.target.isEmpty else {
+                    self.hideUpdateCard()
+                    self.status.stringValue = "Обновление не найдено. Текущая версия сохранена."
+                    return
+                }
                 self.cachedTarget = result.target
                 self.updateButton.title = "Перезапустить"
                 self.openUpdatedApp(result.target)
             }
             setBusy(true)
             status.stringValue = "Загружаем и проверяем обновление…"
-        } catch { status.stringValue = "Не удалось начать обновление: \(error.localizedDescription)" }
+        } catch {
+            hideUpdateCard()
+            status.stringValue = "Не удалось начать обновление: \(error.localizedDescription)"
+        }
     }
     private func openUpdatedApp(_ path: String) {
         guard !busy else { return }
         let target = URL(fileURLWithPath: path).standardizedFileURL
         guard target.pathExtension == "app", selectedDirectory([target]) != nil,
               target != Bundle.main.bundleURL.standardizedFileURL else {
+            hideUpdateCard()
             status.stringValue = "Не удалось открыть обновление. Текущая версия доступна."
             return
         }
         openingUpdate = true
+        showUpdateCard(stage: "Перезапускаем программу…", canCancel: false)
+        updateCardProgress(percent: 100, stage: "Перезапускаем программу…")
         setBusy(true)
         status.stringValue = "Открываем обновлённую версию…"
         let configuration = NSWorkspace.OpenConfiguration()
@@ -596,6 +870,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
                 guard let self else { return }
                 self.openingUpdate = false
                 if let error {
+                    self.hideUpdateCard()
                     self.setBusy(false)
                     self.status.stringValue = "Не удалось открыть обновление: \(error.localizedDescription)"
                 } else { NSApp.terminate(nil) }
@@ -625,9 +900,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCo
         if quitAfterStop { return .terminateLater }
         let alert = NSAlert()
         alert.messageText = updateProcess == nil ? "Остановить обработку и закрыть программу?" : "Отменить обновление и закрыть программу?"
-        alert.informativeText = updateProcess == nil ? "Уже готовые файлы останутся в папке результатов. Исходные треки сохранятся." : "Текущая версия останется доступной. Незавершённая загрузка не будет установлена."
-        alert.addButton(withTitle: "Остановить и выйти")
-        alert.addButton(withTitle: "Продолжить обработку")
+        alert.informativeText = updateProcess == nil ? "Уже готовые файлы останутся в папке результатов. Исходные треки сохранятся." : "Текущая версия останется доступной. Незавершённая загрузка будет удалена."
+        alert.addButton(withTitle: updateProcess == nil ? "Остановить и выйти" : "Отменить и выйти")
+        alert.addButton(withTitle: updateProcess == nil ? "Продолжить обработку" : "Продолжить обновление")
         if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
         guard busy else { return .terminateNow }
         quitAfterStop = true
@@ -665,6 +940,10 @@ func selfTest() throws {
     precondition(installed.target.hasSuffix(".app") && installed.error.isEmpty)
     let result = try JSONDecoder().decode(EngineResult.self, from: Data("{\"output\":\"/tmp/папка\",\"done\":2,\"failed\":1,\"error\":\"\"}".utf8))
     precondition(result.done == 2 && result.failed == 1 && result.output == "/tmp/папка")
+    let updPct = parseUpdateProgressLine("[Обновление 42%] Загружаем новую версию… 34 из 81 МБ")
+    precondition(updPct?.percent == 42 && updPct?.message.contains("34 из 81") == true)
+    let updIndet = parseUpdateProgressLine("[Обновление] Проверяем информацию…")
+    precondition(updIndet?.percent == nil && updIndet?.message == "Проверяем информацию…")
     if let path = Bundle.main.url(forResource: "brand", withExtension: "png"), let image = NSImage(contentsOf: path), let rep = image.representations.first {
         precondition(rep.pixelsWide == 192*15 && rep.pixelsHigh == 169*9)
     }
