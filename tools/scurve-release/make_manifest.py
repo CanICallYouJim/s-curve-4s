@@ -36,10 +36,14 @@ def main():
     parser.add_argument('--windows', type=Path, required=True)
     parser.add_argument('--macos', type=Path, required=True)
     parser.add_argument('--notes', default='')
+    parser.add_argument('--notes-file', type=Path)
     parser.add_argument('--output', type=Path, default=Path('update.json'))
     args = parser.parse_args()
+    notes = args.notes
+    if not notes and args.notes_file is not None and args.notes_file.is_file():
+        notes = args.notes_file.read_text(encoding='utf-8').strip()
     try:
-        manifest = make_manifest(args.version, args.repository, args.windows, args.macos, args.notes)
+        manifest = make_manifest(args.version, args.repository, args.windows, args.macos, notes)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     args.output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

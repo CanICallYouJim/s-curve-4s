@@ -147,10 +147,15 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
           REPOSITORY: ${{ github.repository }}
-        run: python tools/scurve-release/make_manifest.py "$TAG" --repository "$REPOSITORY" --windows dist/S-curve-4s-Windows.exe --macos dist/S-curve-4s-macOS.zip --output dist/update.json
+        run: python tools/scurve-release/make_manifest.py "$TAG" --repository "$REPOSITORY" --windows dist/S-curve-4s-Windows.exe --macos dist/S-curve-4s-macOS.zip --notes-file tools/scurve-release/RELEASE_NOTES.md --output dist/update.json
       - name: Publish release and updater assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/S-curve-4s-Windows.exe dist/S-curve-4s-macOS.zip dist/update.json --verify-tag --title "S-кривая $TAG" --generate-notes
+        run: |
+          if [ -s tools/scurve-release/RELEASE_NOTES.md ]; then
+            gh release create "$TAG" dist/S-curve-4s-Windows.exe dist/S-curve-4s-macOS.zip dist/update.json --verify-tag --title "S-кривая $TAG" --notes-file tools/scurve-release/RELEASE_NOTES.md
+          else
+            gh release create "$TAG" dist/S-curve-4s-Windows.exe dist/S-curve-4s-macOS.zip dist/update.json --verify-tag --title "S-кривая $TAG" --generate-notes
+          fi
