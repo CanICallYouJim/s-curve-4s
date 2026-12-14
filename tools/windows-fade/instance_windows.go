@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -27,21 +29,53 @@ func acquireGUIInstance() (bool, error) {
 	}
 	if err == syscall.ERROR_ALREADY_EXISTS {
 		syscall.CloseHandle(syscall.Handle(handle))
-		user := syscall.NewLazyDLL("user32.dll")
-		for _, caption := range []string{appWindowTitle(), appWindowTitle() + " · обработка"} {
-			title, _ := syscall.UTF16PtrFromString(caption)
-			window, _, _ := user.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(title)))
-			if window != 0 {
-				user.NewProc("ShowWindow").Call(window, 9) // SW_RESTORE
-				user.NewProc("SetForegroundWindow").Call(window)
-				break
-			}
-		}
 		return false, nil
 	}
 	var once sync.Once
 	releaseGUIInstance = func() { once.Do(func() { syscall.CloseHandle(syscall.Handle(handle)) }) }
 	return true, nil
+}
+
+// Older versions hold the same mutex while their console is still open.
+// Only restore a WinForms dialog, whose caption includes the chosen duration.
+func activateExistingGUI() {
+	user := syscall.NewLazyDLL("user32.dll")
+	visible := user.NewProc("IsWindowVisible")
+	className := user.NewProc("GetClassNameW")
+	caption := user.NewProc("GetWindowTextW")
+	var window uintptr
+	find := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		if ok, _, _ := visible.Call(hwnd); ok == 0 {
+			return 1
+		}
+		var buf [512]uint16
+		n, _, _ := className.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if !strings.HasPrefix(syscall.UTF16ToString(buf[:n]), "WindowsForms10.") {
+			return 1
+		}
+		n, _, _ = caption.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if matchesDialogTitle(applicationMode, syscall.UTF16ToString(buf[:n])) {
+			window = hwnd
+			return 0
+		}
+		return 1
+	})
+	// Allow a first launch still building the form to finish.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		user.NewProc("EnumWindows").Call(find, 0)
+		if window != 0 {
+			user.NewProc("ShowWindowAsync").Call(window, 9) // SW_RESTORE
+			user.NewProc("SetForegroundWindow").Call(window)
+			return
+		}
+		if time.Now().After(deadline) {
+			reportAppError("Программа уже запущена, но её окно пока не найдено.", "instance.log",
+				errors.New("Дождитесь открытия окна. Если осталась только консоль старой версии, дождитесь окончания обработки, закройте её и снова откройте скачанный EXE."))
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
 }
 
 func reportDialogError(err error) {

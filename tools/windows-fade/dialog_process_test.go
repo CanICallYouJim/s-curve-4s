@@ -10,16 +10,34 @@ import (
 	"time"
 )
 
+func TestDialogWindowTitles(t *testing.T) {
+	for title, want := range map[string]bool{
+		"S-кривая · 4 сек": true, "S-кривая · 3.5 сек": true,
+		"S-кривая · 0.1 сек": true, "S-кривая · 12.75 сек": true,
+		"S-кривая · 4 сек · обработка": false, "Проверка музыки": false,
+		"S-кривая · 4 сек — Терминал": false, "S-кривая · текст сек": false,
+	} {
+		if matchesDialogTitle("fade", title) != want || matchesDialogTitle("check", title) != (title == "Проверка музыки") {
+			t.Errorf("unexpected window match for %q", title)
+		}
+	}
+}
+
 func TestDialogChildHelper(t *testing.T) {
 	mode := os.Getenv("TEST_DIALOG_CHILD")
 	if mode == "" {
 		return
 	}
-	if mode == "ready" {
+	if mode == "silent" {
+		os.Exit(0)
+	}
+	if mode == "ready" || mode == "quick" {
 		if err := os.WriteFile(os.Getenv("TEST_DIALOG_READY"), []byte("ready"), 0600); err != nil {
 			os.Exit(8)
 		}
-		time.Sleep(1200 * time.Millisecond)
+		if mode == "ready" {
+			time.Sleep(1200 * time.Millisecond)
+		}
 		os.Exit(0)
 	}
 	if mode == "blocked" {
@@ -31,7 +49,7 @@ func TestDialogChildHelper(t *testing.T) {
 }
 
 func TestDialogStartupLifecycle(t *testing.T) {
-	for _, mode := range []string{"ready", "blocked", "failure"} {
+	for _, mode := range []string{"ready", "quick", "silent", "blocked", "failure"} {
 		t.Run(mode, func(t *testing.T) {
 			ready := filepath.Join(t.TempDir(), "ready")
 			cmd := exec.Command(os.Args[0], "-test.run=^TestDialogChildHelper$")
@@ -44,6 +62,14 @@ func TestDialogStartupLifecycle(t *testing.T) {
 			started := time.Now()
 			output, err := waitForDialog(cmd, ready, timeout, func() { notified = true })
 			switch mode {
+			case "quick":
+				if err != nil || !notified {
+					t.Fatalf("lost Shown on quick close: %v %v", err, notified)
+				}
+			case "silent":
+				if err == nil || notified || !strings.Contains(err.Error(), "до показа") {
+					t.Fatalf("silent exit treated as normal close: %v %v", err, notified)
+				}
 			case "ready":
 				if err != nil || !notified || time.Since(started) < time.Second {
 					t.Fatalf("shown dialog should outlive startup deadline: %v %v %s", err, notified, output)

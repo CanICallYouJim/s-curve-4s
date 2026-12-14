@@ -549,14 +549,14 @@ func main() {
 			}
 		}
 	}
-	configureConsole()
 	if isGUILaunch {
 		acquired, err := acquireGUIInstance()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			reportDialogError(err)
 			return
 		}
 		if !acquired {
+			activateExistingGUI()
 			return
 		}
 		defer func() { releaseGUIInstance() }()
@@ -568,6 +568,7 @@ func main() {
 			return
 		}
 	}
+	configureConsole()
 	err := run()
 	if applicationMode != "check" && len(os.Args) > 1 {
 		if err != nil {

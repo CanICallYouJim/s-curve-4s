@@ -197,7 +197,7 @@ if (-not [string]::IsNullOrWhiteSpace($env:LENA_INITIAL_FOLDER)) {
 } elseif ($folders.Items.Count -gt 0) {
     $folders.SelectedIndex = 0
 } else {
-    $folders.Text = [Environment]::GetFolderPath('MyMusic')
+    $folders.Text = [Environment]::GetFolderPath('MyMusic', 'DoNotVerify')
 }
 $form.Controls.Add($folders)
 
@@ -395,7 +395,7 @@ function Update-DurationUI([bool]$syncText) {
     $script:syncingDuration = $true
     try {
         $formatted = Format-FadeDuration $script:fadeDuration
-        $sliderVal = [int][Math]::Round($script:fadeDuration * 2.0)
+        $sliderVal = [Math]::Round($script:fadeDuration * 2.0)
         if ($sliderVal -lt $durationSlider.Minimum) { $sliderVal = $durationSlider.Minimum }
         if ($sliderVal -gt $durationSlider.Maximum) { $sliderVal = $durationSlider.Maximum }
         $durationSlider.Value = $sliderVal
@@ -835,7 +835,8 @@ $folders.Add_TextChanged({
 })
 $folders.Add_SelectionChangeCommitted({ Set-SelectedFolder ([string]$folders.SelectedItem) })
 $start.Enabled = -not [string]::IsNullOrWhiteSpace($folders.Text)
-if (-not [string]::IsNullOrWhiteSpace($folders.Text) -and [IO.Directory]::Exists($folders.Text)) {
+# A remembered or redirected music folder can be offline. Validate on Start.
+if ($start.Enabled) {
     $dropZone.Tag = $folders.Text
     Update-FolderZone
 }

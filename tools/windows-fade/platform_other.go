@@ -16,3 +16,5 @@ func runWindowsGUI(initialFolder string, initialRecursive *bool) error { return 
 var releaseGUIInstance = func() {}
 
 func acquireGUIInstance() (bool, error) { return true, nil }
+func activateExistingGUI()              {}
+func reportDialogError(error)           {}

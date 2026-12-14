@@ -43,18 +43,6 @@ var brandControl []byte
 //go:embed FolderDropZone.cs windows-folder.png windows-folder-LICENSE.txt LauncherRunner.cs
 var folderAssets embed.FS
 
-func showConsole(show bool) {
-	kernel := syscall.NewLazyDLL("kernel32.dll")
-	window, _, _ := kernel.NewProc("GetConsoleWindow").Call()
-	mode := uintptr(0)
-	if show {
-		mode = 5
-	}
-	if window != 0 {
-		syscall.NewLazyDLL("user32.dll").NewProc("ShowWindow").Call(window, mode)
-	}
-}
-
 func chooseFolder(history []string) (string, error) {
 	selection, err := chooseFolderDialog(history, false)
 	if err != nil {
@@ -99,6 +87,7 @@ func runWindowsGUI(initialFolder string, initialRecursive *bool) error {
 	if applicationMode == "check" {
 		config, err := os.UserConfigDir()
 		if err != nil {
+			reportDialogError(err)
 			return err
 		}
 		historyPath = filepath.Join(config, "LenaDJ", "MusicCheck", "folders.json")
@@ -106,6 +95,7 @@ func runWindowsGUI(initialFolder string, initialRecursive *bool) error {
 		var err error
 		historyPath, err = historyFile()
 		if err != nil {
+			reportDialogError(err)
 			return err
 		}
 	}
@@ -228,7 +218,7 @@ func chooseFolderDialogWithInitial(history []string, check bool, initialFolder s
 		return "", err
 	}
 	powershell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-	cmd := folderDialogCommand(context.Background(), powershell, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+	cmd := folderDialogCommand(context.Background(), powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
 	env := append(os.Environ(),
 		"LENA_FADE_EXE="+executable,
 		"LENA_FADE_HISTORY_FILE="+historyTextPath,
@@ -265,7 +255,6 @@ func chooseFolderDialogWithInitial(history []string, check bool, initialFolder s
 	var housekeeping sync.WaitGroup
 	defer housekeeping.Wait()
 	if output, err := waitForDialog(cmd, ready, 45*time.Second, func() {
-		showConsole(false)
 		if !check {
 			housekeeping.Add(1)
 			go func() { defer housekeeping.Done(); _ = cleanupUpdateCache(nil) }()

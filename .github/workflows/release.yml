@@ -50,7 +50,8 @@ jobs:
       - name: Test startup, real dialog, history and updater
         shell: pwsh
         run: |
-          go -C tools/windows-fade test -count=1 -timeout 3m -run 'TestDialogDoesNotHideItsWindow|TestDialogStartupLifecycle|TestWindowsDialogSmoke|TestSingleGUIInstance|TestFolderHistory|TestFolderSession|TestBrandAnimationAsset|TestUpdate' .
+          $env:SCURVE_TEST_EXE = (Resolve-Path 'dist/S-curve-4s-Windows.exe').Path
+          go -C tools/windows-fade test -v -count=1 -timeout 3m -run 'TestDialogDoesNotHideItsWindow|TestDialogStartupLifecycle|TestDialogWindowTitles|TestWindowsDialogSmoke|TestWindowsPackagedDialog|TestSingleGUIInstance|TestFolderHistory|TestFolderSession|TestBrandAnimationAsset|TestUpdate' .
       - uses: actions/upload-artifact@v4
         with:
           name: windows
